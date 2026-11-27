@@ -1,0 +1,75 @@
+"""Check WebKitGTK rendering, restricted local resources, and two-way IPC."""
+
+import json
+import os
+from pathlib import Path
+import select
+import subprocess
+import sys
+import tempfile
+
+
+def run(binary):
+    with tempfile.TemporaryDirectory(prefix="vela-webview-") as root:
+        assets = Path(root) / "assets"
+        assets.mkdir()
+        css = assets / "color.css"
+        css.write_text("body { color: rgb(1, 2, 3) }")
+        resource = "vela-resource://localhost/file/" + css.as_uri().encode().hex()
+        private = Path(root) / "private.css"
+        private.write_text("body { color: rgb(9, 9, 9) !important }")
+        blocked = "vela-resource://localhost/file/" + private.as_uri().encode().hex()
+        child = subprocess.Popen(
+            [binary], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            env=os.environ, bufsize=0,
+        )
+
+        def send(value):
+            body = json.dumps(value).encode()
+            child.stdin.write(f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
+
+        def receive():
+            if not select.select([child.stdout], [], [], 15)[0]:
+                raise RuntimeError("WebView timed out")
+            head = child.stdout.readline()
+            if not head or child.stdout.readline() != b"\r\n":
+                raise RuntimeError("WebView closed or emitted invalid framing")
+            length = int(head.split(b":")[1])
+            data = b""
+            while len(data) < length:
+                chunk = child.stdout.read(length - len(data))
+                if not chunk:
+                    raise RuntimeError("WebView closed before sending a complete message")
+                data += chunk
+            return json.loads(data)
+
+        try:
+            send({
+                "title": "Vela WebView test", "roots": [str(assets)], "enableScripts": True,
+                "html": f'''<link rel="stylesheet" href="{resource}">
+                  <link rel="stylesheet" href="{blocked}">
+                  <script>
+                    const vscode = acquireVsCodeApi();
+                    addEventListener("load", () => vscode.postMessage({{
+                      color: getComputedStyle(document.body).color
+                    }}));
+                    addEventListener("message", event => vscode.postMessage(event.data));
+                  </script><body>Companion test</body>''',
+            })
+            events = [receive(), receive()]
+            assert {"method": "ready"} in events, events
+            assert {"method": "message", "message": {"color": "rgb(1, 2, 3)"}} in events, events
+            message = {"roundtrip": '雪 & "⛄"'}
+            send({"method": "message", "message": message})
+            assert receive() == {"method": "message", "message": message}
+            send({"method": "dispose"})
+            assert child.wait(timeout=8) == 0
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+    print("WebView local stylesheet, denied resource, and bidirectional messages passed.")
+
+
+if __name__ == "__main__":
+    run(str(Path(sys.argv[1]).resolve(strict=True)))

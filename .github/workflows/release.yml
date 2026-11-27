@@ -1,0 +1,77 @@
+name: Release
+
+on:
+  push:
+    tags: ['v[0-9]*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    env:
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Rust
+        run: rustup toolchain install 1.93 --profile minimal
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libfontconfig1-dev libfreetype6-dev libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan1 mesa-vulkan-drivers libgtk-3-dev libwebkit2gtk-4.1-dev
+      - name: Build editor and WebView companion
+        run: cargo +1.93 build --release --locked --features webviews --bins
+      - name: Package Linux or macOS binaries
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          mkdir dist
+          tar -czf "dist/VSCHARM-${RUNNER_OS}-${RUNNER_ARCH}.tar.gz" \
+            README.md docs/third-party.md -C target/release vela vela-webview
+      - name: Package Windows binaries
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist
+          Compress-Archive -Path README.md, docs/third-party.md, target/release/vela.exe, target/release/vela-webview.exe -DestinationPath "dist/VSCHARM-Windows-$env:RUNNER_ARCH.zip"
+      - name: Upload archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: VSCHARM-${{ runner.os }}-${{ runner.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish GitHub release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          git for-each-ref --format='%(contents)' "refs/tags/$RELEASE_TAG" > release-notes.md
+          test -s release-notes.md
+          (cd dist && sha256sum VSCHARM-* > SHA256SUMS.txt)
+          gh release create "$RELEASE_TAG" --verify-tag --title "VSCHARM $RELEASE_TAG" \
+            --notes-file release-notes.md dist/*

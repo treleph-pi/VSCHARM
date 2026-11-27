@@ -1,0 +1,95 @@
+# VSCHARM
+
+VSCHARM is a native code editor written in Rust. GPUI renders the editor, explorer, terminal and command palette. Installed extensions run as original Node.js packages over a process boundary. An optional companion displays extension WebViews using WebKitGTK, WKWebView, or WebView2.
+
+## Build and run
+
+Use Rust 1.93 or later and a C toolchain. Node.js 22 or later is required for JavaScript extensions and contributed TextMate grammars. Git is used for the source-control panel.
+
+On Debian and Ubuntu install the GPUI build dependencies first.
+
+```sh
+sudo apt-get install build-essential pkg-config libfontconfig1-dev libfreetype6-dev \
+  libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+  libvulkan1 mesa-vulkan-drivers fonts-dejavu-core
+cargo build --locked
+cargo run --locked -- .
+```
+
+On macOS install Xcode and its command-line tools. On Windows use the Rust MSVC toolchain and the Desktop development with C++ workload from Visual Studio Build Tools. The native app has been exercised on Linux. The other platforms are included in the build matrix.
+
+To build VSCHARM and its WebView companion, use the following command. On Linux this additionally requires `libgtk-3-dev` and `libwebkit2gtk-4.1-dev`. On Windows the companion needs the installed WebView2 Evergreen runtime. Keep the executables next to each other.
+
+```sh
+cargo build --locked --features webviews
+```
+
+## Workbench
+
+Open a folder or pass file paths on the command line. Open the command palette with **Ctrl+Shift+P** on Linux and Windows or **Cmd+Shift+P** on macOS. See the palette for available commands and shortcuts. Alt-click the editor to add a cursor. The gutter contains fold toggles and breakpoints. Drag tabs to reorder them. Use **Split** to show two tabs side by side. Search and replace accept regular expressions and replacement captures such as `$1`. The terminal runs the platform shell through a PTY. The Git panel shows status and diffs and stages or unstages the active file and commits staged changes.
+
+Settings and session data use the platform's local application directory. Set `VELA_HOME` to select another directory. **Open VSCHARM settings file** creates and opens `settings.json`. Restart after editing this file.
+
+```json
+{
+  "animations": true,
+  "corner_radius": 7,
+  "opacity": 1,
+  "blur": false,
+  "font_size": 14,
+  "keys": { "find": "Primary+F" },
+  "language_servers": {
+    "rust": ["rust-analyzer"],
+    "javascript": ["typescript-language-server", "--stdio"]
+  }
+}
+```
+
+`Primary` is Cmd on macOS and Ctrl elsewhere. Blur uses the platform compositor where GPUI supports it. Unsaved text, open tabs, the active cursor, split state and the selected theme are restored from the local session.
+
+LSP binaries are installed independently. Use **Show completions**, **Show hover information**, **Go to definition**, **Format using language provider**, and **Show problems** to interact with a server or registered extension provider.
+
+The debugger launches a stdio adapter from a JSON file selected via **Start debug adapter…**. For example, with the installed Python debugpy package:
+
+```json
+{
+  "adapter": ["python3", "-m", "debugpy.adapter"],
+  "request": "launch",
+  "arguments": {
+    "program": "/absolute/path/to/main.py",
+    "console": "internalConsole",
+    "stopOnEntry": true
+  }
+}
+```
+
+The debug panel exposes continue, step over, step in, step out and disconnect. It shows stack frames, variables and debuggee output and opens the stopped source location.
+
+## Extensions
+
+Use the Extensions sidebar or the CLI to install, update, disable and remove packages. Open VSX accepts an optional version after `@`.
+
+```sh
+vela --install-extension Tyriar.sort-lines@1.12.0
+vela --install-extension ./example.vsix
+vela --list-extensions
+vela --disable-extension tyriar.sort-lines
+vela --enable-extension tyriar.sort-lines
+vela --remove-extension tyriar.sort-lines
+```
+
+The extension host starts when an enabled extension needs Node or supplies a grammar. Extensions run with the user's operating-system permissions. They can use Node's filesystem, network and process APIs. The process boundary isolates host exits from the editor. WebView documents run in a separate system WebView, with asset access restricted to the panel's local roots. See the [API compatibility matrix](docs/compatibility.md).
+
+## Verification
+
+```sh
+cargo test --locked --no-default-features
+cargo test --locked --no-default-features --test behavior -- --ignored
+xvfb-run -s '-screen 0 1500x980x24' python3 tests/desktop_linux.py target/debug/vela
+xvfb-run python3 tests/webview_linux.py target/debug/vela-webview
+xvfb-run -s '-screen 0 1500x980x24' python3 tests/measure_linux.py target/debug/vela
+```
+
+The ignored Rust tests and desktop script download pinned Open VSX packages. The desktop script additionally requires `xdotool`. Architecture, measurements and limitations are documented in [engineering notes](docs/engineering.md). Bundled component licenses and origins are listed in [third-party notices](docs/third-party.md).
+
+Set `VELA_TEST_VSIX_DIR` to reuse downloaded packages named `sort.vsix`, `close-tag.vsix`, `ayu.vsix` and `jinja.vsix`. Set `VELA_TYPESCRIPT_LANGUAGE_SERVER` to the installed server executable and `VELA_TEST_DEBUGPY=1` to include the desktop LSP and debugger exercises.

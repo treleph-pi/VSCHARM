@@ -1,0 +1,7 @@
+# Third-party components
+
+- GPUI 0.2.2 is distributed by Zed Industries under Apache-2.0. See the lockfile for the full Rust dependency graph and corresponding upstream package licenses. [GPUI](https://docs.rs/gpui/0.2.2/gpui/)
+- The repository includes xattr 0.2.3 under its dual Apache-2.0 / MIT terms. The local patch uses the Linux and Android `ENODATA` errno in place of the removed `ENOATTR` alias. Its license files are in `third_party/xattr`. [xattr upstream](https://github.com/Stebalien/xattr)
+- The npm distributions of vscode-textmate 9.3.2 and vscode-oniguruma 2.0.1 provide TextMate grammar tokenization. The distributed MIT licenses and Oniguruma notices are included with the bundled files. [vscode-textmate](https://github.com/microsoft/vscode-textmate) · [vscode-oniguruma](https://github.com/microsoft/vscode-oniguruma)
+- The optional WebView companion uses Wry under Apache-2.0 / MIT and Tao under Apache-2.0. It uses the host operating system's WebView runtime. [Wry](https://github.com/tauri-apps/wry) · [Tao](https://github.com/tauri-apps/tao)
+- The VS Code API module and native workbench are implemented in this repository from the public contract. Original VSIX files come from Open VSX or the user and retain their original distribution terms. The test suite downloads its external packages on demand. [VS Code source license](https://github.com/microsoft/vscode/blob/main/LICENSE.txt) · [Open VSX](https://open-vsx.org/)
