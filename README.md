@@ -28,6 +28,18 @@ cargo build --locked --features webviews
 
 Open a folder or pass file paths on the command line. Open the command palette with **Ctrl+Shift+P** on Linux and Windows or **Cmd+Shift+P** on macOS. See the palette for available commands and shortcuts. Alt-click the editor to add a cursor. The gutter contains fold toggles and breakpoints. Drag tabs to reorder them. Use **Split** to show two tabs side by side. Search and replace accept regular expressions and replacement captures such as `$1`. The terminal runs the platform shell through a PTY. The Git panel shows status and diffs and stages or unstages the active file and commits staged changes.
 
+Typing an opening quote, parenthesis, bracket or brace inserts its matching closer. Typing the closer moves past it. With animations enabled, the caret moves smoothly as you type.
+
+### Run a file
+
+Press **F5** to save and run the current file. The **Run** panel shows setup progress, standard output and errors, accepts input, and keeps the output after the program exits. Use **Shift+F5** or **Stop** to stop the program. F5 continues an active debug session. **Run active file** in the command palette starts the built-in runner directly.
+
+The runner supports Python, JavaScript, TypeScript, Go, Ruby, PHP, Java, Lua, Bash, Rust, C and C++. Single-file C and C++ programs compile to temporary executables. Rust uses Cargo when it finds a project manifest. TypeScript uses Node's native type stripping, which requires Node.js 22.6 or newer and supports erasable type syntax.
+
+On the first Python run, VSCHARM reuses the project's `.venv` or creates one with pip. If it needs a Python runtime with Tk support, it can download a managed Python through uv. Python programs can open normal desktop windows, including `turtle` graphics. Open **Terminal** from the **Run** panel to install packages into the same environment with `python -m pip install flask`. Then return to the file and press F5 again.
+
+Other runners look for an installed tool first and offer installation through a supported package manager when the tool is missing. Available installers depend on the platform and may prompt for confirmation. On Windows the automatic installers cover Node.js, Go, Java and Rust in addition to managed Python. Other tools must be available on PATH. Rust and C/C++ also need the platform's linker and build tools.
+
 Settings and session data use the platform's local application directory. Set `VELA_HOME` to select another directory. **Open VSCHARM settings file** creates and opens `settings.json`. Restart after editing this file.
 
 ```json

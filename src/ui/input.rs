@@ -51,7 +51,8 @@ pub(super) const COMMANDS: &[(&str, &str, &str)] = &[
     ("problems", "Show problems", ""),
     ("settings", "Open VSCHARM settings file", ""),
     ("debug", "Start debug adapter…", ""),
-    ("continue", "Debug continue", "F5"),
+    ("run", "Run active file", ""),
+    ("continue", "Debug continue / Run active file", "F5"),
     ("step_over", "Debug step over", "F10"),
     ("step_in", "Debug step into", "F11"),
     ("step_out", "Debug step out", "Shift+F11"),
@@ -79,7 +80,23 @@ impl Workbench {
                 self.toggle_terminal(window, cx);
             } else if primary && shift && key == "p" {
                 self.prompt(PromptMode::Commands, "Command palette", "", window, cx);
-            } else if let Some(terminal) = self.terminal.as_ref() {
+            } else if shortcut(
+                self.settings
+                    .keys
+                    .get("continue")
+                    .map_or("F5", String::as_str),
+                event,
+            ) {
+                self.run_or_continue(window, cx);
+            } else if shortcut(
+                self.settings
+                    .keys
+                    .get("debug_stop")
+                    .map_or("Shift+F5", String::as_str),
+                event,
+            ) {
+                self.stop_or_disconnect(window, cx);
+            } else if let Some(terminal) = self.visible_terminal().process.as_ref() {
                 let bytes = match key {
                     "enter" => Some(vec![13]),
                     "backspace" => Some(vec![127]),
@@ -110,7 +127,10 @@ impl Workbench {
                 };
                 if let Some(bytes) = bytes {
                     terminal.input(bytes);
-                    self.screen.screen_mut().set_scrollback(0);
+                    self.visible_terminal_mut()
+                        .screen
+                        .screen_mut()
+                        .set_scrollback(0);
                     cx.notify();
                 }
             }
@@ -579,11 +599,12 @@ impl Workbench {
                         window,
                         cx,
                     ),
-                    "continue" => self.debug_action("continue", window, cx),
+                    "run" => self.run_active_file(window, cx),
+                    "continue" => self.run_or_continue(window, cx),
                     "step_over" => self.debug_action("next", window, cx),
                     "step_in" => self.debug_action("stepIn", window, cx),
                     "step_out" => self.debug_action("stepOut", window, cx),
-                    "debug_stop" => self.debug_action("disconnect", window, cx),
+                    "debug_stop" => self.stop_or_disconnect(window, cx),
                     _ => {}
                 }
                 cx.notify();
@@ -875,6 +896,7 @@ impl Workbench {
             PromptMode::Open => self.open_file(file(), None, None, window, cx),
             PromptMode::Folder => self.open_folder(file(), window, cx),
             PromptMode::SaveAs => self.save(Some(file()), window, cx),
+            PromptMode::SaveAndRun => self.save_then(Some(file()), true, window, cx),
             PromptMode::Vsix => self.manage_extension(
                 super::integration::ExtensionOperation::Vsix(file()),
                 window,
@@ -1095,7 +1117,8 @@ impl EntityInputHandler for Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let range = range.or(self.marked.take());
+        let marked = self.marked.take();
+        let range = range.or(marked);
         if let Some(prompt) = self.prompt.as_mut() {
             if prompt.disabled {
                 return;
@@ -1120,14 +1143,19 @@ impl EntityInputHandler for Workbench {
         let Some(tab) = self.active_mut() else {
             return;
         };
+        let version = tab.document.version;
         if let Some(range) = range {
             let start = tab.document.from_utf16(range.start);
             let end = tab.document.from_utf16(range.end).max(start);
             tab.document.apply(vec![(start..end, text.to_owned())]);
         } else {
-            tab.document.replace_selections(text);
+            tab.document.type_text(text);
         }
-        self.changed(window, cx);
+        if tab.document.version != version {
+            self.changed(window, cx);
+        } else {
+            self.selection_changed(window, cx);
+        }
     }
 
     fn replace_and_mark_text_in_range(

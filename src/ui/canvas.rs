@@ -4,11 +4,71 @@ use gpui::{
     Pixels, Point, ShapedLine, Styled, TextRun, Window, canvas, div, fill, font, point, prelude::*,
     px, size,
 };
-use std::{collections::HashMap, ops::Range, time::Instant};
+use std::{
+    collections::HashMap,
+    ops::Range,
+    time::{Duration, Instant},
+};
 
 const GUTTER: Pixels = px(65.);
 const MINI_WIDTH: Pixels = px(70.);
 const MAX_LINE_CHARS: usize = 8192;
+const CARET_TRAVEL: Duration = Duration::from_millis(85);
+
+pub(super) struct CaretMotion {
+    line: usize,
+    version: u64,
+    from: Pixels,
+    to: Pixels,
+    started: Instant,
+}
+
+impl CaretMotion {
+    fn position(&self, now: Instant) -> Pixels {
+        let fraction =
+            (now.duration_since(self.started).as_secs_f32() / CARET_TRAVEL.as_secs_f32()).min(1.);
+        self.to + (self.from - self.to) * (1. - fraction).powi(3)
+    }
+
+    fn update(tab: &mut Tab, geometry: &Geometry, enabled: bool) -> Option<Pixels> {
+        let head = tab.document.primary().head;
+        let line = tab.document.text.char_to_line(head);
+        let version = tab.document.version;
+        let Some((to, _)) = geometry.caret_x(head, line).filter(|_| enabled) else {
+            tab.caret_motion = None;
+            return None;
+        };
+        let now = Instant::now();
+        let motion = tab.caret_motion.get_or_insert(Self {
+            line,
+            version,
+            from: to,
+            to,
+            started: now,
+        });
+        if motion.line != line || motion.to != to {
+            let current = motion.position(now);
+            let from = if motion.line == line
+                && motion.version != version
+                && (current - to).abs() <= px(48.)
+            {
+                current
+            } else {
+                to
+            };
+            *motion = Self {
+                line,
+                version,
+                from,
+                to,
+                started: now,
+            };
+        }
+        motion.version = version;
+        (motion.from != motion.to && now.duration_since(motion.started) < CARET_TRAVEL)
+            .then(|| motion.position(now))
+    }
+}
 
 struct Row {
     line: usize,
@@ -203,6 +263,7 @@ pub fn pane(id: u64, cx: &mut Context<Workbench>) -> impl IntoElement {
                         selections: tab.document.selections.clone(),
                         active: tab.id == editor.active,
                         focus: editor.focus.clone(),
+                        animations: editor.settings.animations,
                         prompt: editor.prompt.is_some(),
                         cursor_on: !editor.settings.animations
                             || (tab.changed_at.elapsed().as_millis() / 550).is_multiple_of(2),
@@ -219,7 +280,18 @@ pub fn pane(id: u64, cx: &mut Context<Workbench>) -> impl IntoElement {
                             cx,
                         );
                     }
-                    paint_geometry(&state, &geometry, window, cx);
+                    let animate = state.animations
+                        && state.active
+                        && !state.prompt
+                        && state.focus.is_focused(window);
+                    let animated_x = main.update(cx, |editor, _| {
+                        let index = editor.tab_index(id).unwrap();
+                        CaretMotion::update(&mut editor.tabs[index], &geometry, animate)
+                    });
+                    if animated_x.is_some() {
+                        window.request_animation_frame();
+                    }
+                    paint_geometry(&state, &geometry, animated_x, window, cx);
                     main.update(cx, |editor, _| {
                         if state.active
                             && let Some(started) = editor.document_probe.take()
@@ -434,11 +506,18 @@ struct PaintState {
     focus: gpui::FocusHandle,
     prompt: bool,
     cursor_on: bool,
+    animations: bool,
     line_count: usize,
     folds: Vec<(usize, usize)>,
 }
 
-fn paint_geometry(state: &PaintState, geometry: &Geometry, window: &mut Window, cx: &mut App) {
+fn paint_geometry(
+    state: &PaintState,
+    geometry: &Geometry,
+    animated_x: Option<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let theme = state.theme;
     let bounds = geometry.bounds;
     let left = bounds.left() + GUTTER;
@@ -491,7 +570,7 @@ fn paint_geometry(state: &PaintState, geometry: &Geometry, window: &mut Window, 
     window.with_content_mask(Some(ContentMask { bounds: text_clip }), |window| {
         for row in &geometry.rows {
             let x = left - geometry.x_scroll;
-            for selection in &state.selections {
+            for (index, selection) in state.selections.iter().enumerate() {
                 let range = selection.range();
                 if range.start <= row.chars.end && range.end >= row.chars.start && !range.is_empty()
                 {
@@ -518,9 +597,11 @@ fn paint_geometry(state: &PaintState, geometry: &Geometry, window: &mut Window, 
                     && selection.head >= row.chars.start
                     && selection.head <= row.chars.end
                 {
+                    let caret_x = if index == 0 { animated_x } else { None }
+                        .unwrap_or_else(|| row.x(selection.head));
                     rect(
                         window,
-                        x + row.x(selection.head),
+                        x + caret_x,
                         row.y + px(3.),
                         px(1.5),
                         geometry.height - px(6.),

@@ -537,3 +537,97 @@ fn original_jinja_grammar_tokenizes_through_oniguruma() {
         "{tokens}"
     );
 }
+
+#[test]
+fn typing_pairs_wraps_selections_and_skips_existing_closers() {
+    let mut document = Document::new(None, Rope::from_str("🐍\nworld"));
+    document.selections = vec![Selection::caret(1), Selection { anchor: 2, head: 7 }];
+    document.type_text("\"");
+    assert_eq!(document.text.to_string(), "🐍\"\"\n\"world\"");
+    assert_eq!(
+        document.selections,
+        vec![
+            Selection::caret(2),
+            Selection {
+                anchor: 5,
+                head: 10
+            }
+        ]
+    );
+    document.select(2, false, false);
+    let version = document.version;
+    document.type_text("\"");
+    assert_eq!(document.primary(), Selection::caret(3));
+    assert_eq!(document.version, version);
+    document.undo(false);
+    assert_eq!(document.text.to_string(), "🐍\nworld");
+
+    document.select(1, false, false);
+    document.type_text("(");
+    document.delete(false);
+    assert_eq!(document.text.to_string(), "🐍\nworld");
+    document.select(7, false, false);
+    document.type_text("'");
+    assert_eq!(document.text.to_string(), "🐍\nworld'");
+}
+
+#[test]
+fn run_terminal_accepts_input_and_reports_output_before_exit() {
+    use vela_editor::services::{
+        run::Run,
+        terminal::{Terminal, TerminalEvent},
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("hello & goodbye.js");
+    std::fs::write(
+        &file,
+        r#"
+        const readline = require('node:readline');
+        const rl = readline.createInterface({input: process.stdin, output: process.stdout});
+        rl.question('Ready> ', answer => {
+            console.log('Hello ' + answer);
+            rl.close();
+            process.exitCode = 7;
+        });
+    "#,
+    )
+    .unwrap();
+    let mut run = Run::new(file, Some(folder.path()), folder.path()).unwrap();
+    assert!(
+        run.prepare().unwrap().is_empty(),
+        "The test runner needs Node.js on PATH"
+    );
+    let command = run.commands().unwrap().pop().unwrap();
+    let (events, inbox) = async_channel::bounded(128);
+    let terminal = Terminal::start(command, 10, 100, events).unwrap();
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        while let Ok(event) = inbox.recv_blocking() {
+            if send.send(event).is_err() {
+                break;
+            }
+        }
+    });
+    let mut output = Vec::new();
+    let mut replied = false;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        match receive
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap()
+        {
+            TerminalEvent::Output(bytes) => {
+                output.extend(bytes);
+                if !replied && String::from_utf8_lossy(&output).contains("Ready> ") {
+                    terminal.input(b"VSCHARM\r".to_vec());
+                    replied = true;
+                }
+            }
+            TerminalEvent::Exit(code) => {
+                assert_eq!(code, Some(7));
+                assert!(String::from_utf8_lossy(&output).contains("Hello VSCHARM"));
+                break;
+            }
+        }
+    }
+}

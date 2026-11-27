@@ -19,7 +19,6 @@ use vela_editor::{
     services::{
         git,
         protocol::{Client, Event},
-        terminal::{Terminal, TerminalEvent},
     },
     syntax,
 };
@@ -1446,59 +1445,6 @@ impl Workbench {
             });
         })
         .detach();
-    }
-
-    pub(super) fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.panel, Some(Panel::Terminal)) {
-            self.panel = None;
-            self.focus(window, cx);
-        } else {
-            self.panel = Some(Panel::Terminal);
-            self.terminal_focus.focus(window);
-            if self.terminal.is_none() && !self.terminal_starting {
-                self.terminal_starting = true;
-                self.terminal_generation += 1;
-                let generation = self.terminal_generation;
-                let (events, inbox) = async_channel::bounded(128);
-                let folder = self.folder.clone();
-                let task = cx
-                    .background_executor()
-                    .spawn(async move { Terminal::start(folder.as_deref(), events) });
-                cx.spawn_in(window, async move |entity, cx| {
-                    let result = task.await;
-                    let running = entity.update_in(cx, |this, _, cx| {
-                        if this.terminal_generation != generation { return false; }
-                        this.terminal_starting = false;
-                        match result {
-                            Ok(terminal) => {
-                                this.terminal = Some(terminal);
-                                this.screen = vt100::Parser::new(10, 100, 2000);
-                                cx.notify();
-                                true
-                            }
-                            Err(error) => { this.status = format!("Terminal: {error:#}"); cx.notify(); false }
-                        }
-                    }).unwrap_or(false);
-                    if !running { return; }
-                    while let Ok(event) = inbox.recv().await {
-                        let alive = entity.update_in(cx, |this, _, cx| {
-                            if this.terminal_generation != generation { return false; }
-                            match event {
-                                TerminalEvent::Output(bytes) => { this.screen.process(&bytes); cx.notify(); true }
-                                TerminalEvent::Exit => {
-                                    this.terminal = None;
-                                    this.status = "Terminal exited. Toggle the panel to start a new shell.".to_owned();
-                                    cx.notify();
-                                    false
-                                }
-                            }
-                        }).unwrap_or(false);
-                        if !alive { break; }
-                    }
-                }).detach();
-            }
-        }
-        cx.notify();
     }
 
     pub(super) fn open_language_server(&mut self, window: &Window, cx: &mut Context<Self>) {

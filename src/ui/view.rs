@@ -456,6 +456,7 @@ impl Workbench {
                             .justify_end()
                             .items_center()
                             .gap_1()
+                            .child(action("run-top", "Run", "run", theme, cx).h(px(40.)))
                             .child(action("split-top", "Split", "split", theme, cx).h(px(40.)))
                             .child(
                                 action("terminal-top", "Terminal", "terminal", theme, cx)
@@ -1704,6 +1705,7 @@ impl Workbench {
         let theme = self.colors();
         let (name, text) = match self.panel {
             Some(Panel::Terminal) => ("Terminal".to_owned(), String::new()),
+            Some(Panel::Run) => ("Run".to_owned(), String::new()),
             Some(Panel::Output) => (
                 self.output_name.clone(),
                 self.output
@@ -1750,7 +1752,7 @@ impl Workbench {
                                         match self.panel {
                                             Some(Panel::Terminal) => "terminal.svg",
                                             Some(Panel::Problems) => "alert.svg",
-                                            Some(Panel::Debug) => "play.svg",
+                                            Some(Panel::Debug | Panel::Run) => "play.svg",
                                             _ => "document.svg",
                                         },
                                         16.,
@@ -1758,6 +1760,44 @@ impl Workbench {
                                     ))
                                     .child(name),
                             )
+                            .when(matches!(self.panel, Some(Panel::Run)), |row| {
+                                row.child(button(
+                                    "run-shell",
+                                    "Terminal",
+                                    theme,
+                                    cx,
+                                    |this, window, cx| {
+                                        this.show_terminal(window, cx);
+                                    },
+                                ))
+                                .when(self.run.busy, |row| {
+                                    row.child(button(
+                                        "run-stop",
+                                        "Stop",
+                                        theme,
+                                        cx,
+                                        |this, _, cx| {
+                                            this.stop_run(cx);
+                                        },
+                                    ))
+                                })
+                            })
+                            .when(matches!(self.panel, Some(Panel::Terminal)), |row| {
+                                row.child(action("terminal-run", "Run file", "run", theme, cx))
+                                    .when(self.run.has_output(), |row| {
+                                        row.child(button(
+                                            "terminal-show-run",
+                                            "Run output",
+                                            theme,
+                                            cx,
+                                            |this, window, cx| {
+                                                this.panel = Some(Panel::Run);
+                                                this.terminal_focus.focus(window);
+                                                cx.notify();
+                                            },
+                                        ))
+                                    })
+                            })
                             .when(matches!(self.panel, Some(Panel::Debug)), |row| {
                                 row.child(action(
                                     "debug-continue",
@@ -1826,7 +1866,7 @@ impl Workbench {
                 )
             })
             .when(!matches!(self.panel, Some(Panel::Problems)), |column| {
-                let terminal = matches!(self.panel, Some(Panel::Terminal));
+                let terminal = self.terminal_panel();
                 let lines = if terminal {
                     text.lines().collect::<Vec<_>>()
                 } else {
@@ -1858,17 +1898,21 @@ impl Workbench {
                                         let delta = (event.delta.pixel_delta(px(38.)).y / px(17.))
                                             .round()
                                             as isize;
-                                        let rows = this
+                                        let session = this.visible_terminal_mut();
+                                        let rows = session
                                             .screen
                                             .screen()
                                             .scrollback()
                                             .saturating_add_signed(delta);
-                                        this.screen.screen_mut().set_scrollback(rows);
+                                        session.screen.screen_mut().set_scrollback(rows);
                                         cx.stop_propagation();
                                         cx.notify();
                                     },
                                 ))
-                                .children(terminal_rows(self.screen.screen(), theme))
+                                .children(terminal_rows(
+                                    self.visible_terminal().screen.screen(),
+                                    theme,
+                                ))
                         })
                         .font_family(self.settings.font_family.clone())
                         .text_size(px(12.))
@@ -2082,9 +2126,7 @@ impl Render for Workbench {
         let viewport_width = f32::from(window.viewport_size().width);
         let sidebar_width = (viewport_width * 0.26).clamp(182., SIDEBAR_WIDTH);
         let opaque = self.settings.opacity == 1.;
-        if matches!(self.panel, Some(Panel::Terminal))
-            && let Some(terminal) = self.terminal.as_ref()
-        {
+        if self.terminal_panel() {
             let side = if self.side == Side::Hidden {
                 0.
             } else {
@@ -2097,9 +2139,14 @@ impl Render for Workbench {
             };
             let width = viewport_width - RAIL_WIDTH - WORKBENCH_GAP - 18. - side - dock;
             let columns = (width / 7.3).floor().clamp(12., 320.) as u16;
-            if self.screen.screen().size() != (10, columns) && terminal.resize(10, columns).is_ok()
+            let session = self.visible_terminal_mut();
+            if session.screen.screen().size() != (10, columns)
+                && session
+                    .process
+                    .as_ref()
+                    .is_none_or(|terminal| terminal.resize(10, columns).is_ok())
             {
-                self.screen.screen_mut().set_size(10, columns);
+                session.screen.screen_mut().set_size(10, columns);
             }
         }
         #[cfg(feature = "webviews")]
@@ -2457,6 +2504,7 @@ fn action(
         "open" => Some("file.svg"),
         "split" => Some("split.svg"),
         "terminal" => Some("terminal.svg"),
+        "run" => Some("play.svg"),
         "git" => Some("branch.svg"),
         "problems" => Some("alert.svg"),
         "vsix" => Some("package.svg"),

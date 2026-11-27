@@ -284,6 +284,82 @@ impl Document {
         );
     }
 
+    pub fn type_text(&mut self, text: &str) {
+        let mut chars = text.chars();
+        let Some(typed) = chars.next().filter(|_| chars.next().is_none()) else {
+            self.replace_selections(text);
+            return;
+        };
+        let closing = closing_for(typed);
+        if closing.is_none() && !matches!(typed, ')' | ']' | '}') {
+            self.replace_selections(text);
+            return;
+        }
+
+        let mut ranges: Vec<Range<usize>> = self.selections.iter().map(|s| s.range()).collect();
+        ranges.sort_by_key(|range| (range.start, range.end));
+        let mut normalized: Vec<Range<usize>> = Vec::with_capacity(ranges.len());
+        for range in ranges {
+            if let Some(previous) = normalized.last_mut()
+                && (range.start < previous.end || range.start == previous.start)
+            {
+                previous.end = previous.end.max(range.end);
+            } else {
+                normalized.push(range);
+            }
+        }
+
+        let mut delta = 0_isize;
+        let mut edits = Vec::new();
+        let mut selections = Vec::with_capacity(normalized.len());
+        for range in normalized {
+            let at = range.start.saturating_add_signed(delta);
+            let next = self.text.get_char(range.start);
+            let previous = range
+                .start
+                .checked_sub(1)
+                .and_then(|at| self.text.get_char(at));
+            let quote = closing == Some(typed);
+            let escaped = quote
+                && self
+                    .text
+                    .chars_at(range.start)
+                    .reversed()
+                    .take_while(|&ch| ch == '\\')
+                    .count()
+                    % 2
+                    == 1;
+            if range.is_empty() && !escaped && next == Some(typed) && (quote || closing.is_none()) {
+                selections.push(Selection::caret(at + 1));
+                continue;
+            }
+            let pair = closing.filter(|_| {
+                !range.is_empty()
+                    || (!escaped
+                        && (!quote || previous.is_none_or(|ch| !ch.is_alphanumeric() && ch != '_'))
+                        && next.is_none_or(|ch| ch.is_whitespace() || ")]},:;".contains(ch)))
+            });
+            let mut value = typed.to_string();
+            let selected = range.end - range.start;
+            let head = if let Some(closing) = pair {
+                value.extend(self.text.slice(range.clone()).chars());
+                value.push(closing);
+                delta += 2;
+                at + 1 + selected
+            } else {
+                delta += 1 - selected as isize;
+                at + 1
+            };
+            selections.push(Selection {
+                anchor: at + 1,
+                head,
+            });
+            edits.push((range, value));
+        }
+        self.apply(edits);
+        self.selections = selections;
+    }
+
     pub fn delete(&mut self, forward: bool) {
         self.apply(
             self.selections
@@ -293,6 +369,14 @@ impl Document {
                     if range.is_empty() {
                         let adjacent = self.grapheme_step(selection.head, forward);
                         range = adjacent.min(selection.head)..adjacent.max(selection.head);
+                        if !forward
+                            && selection.head == adjacent + 1
+                            && let Some(closing) =
+                                self.text.get_char(adjacent).and_then(closing_for)
+                            && self.text.get_char(selection.head) == Some(closing)
+                        {
+                            range.end += 1;
+                        }
                     }
                     (range, String::new())
                 })
@@ -441,4 +525,14 @@ impl Document {
         self.from_utf16(self.to_utf16(bounds.start).saturating_add(column))
             .min(bounds.end)
     }
+}
+
+fn closing_for(open: char) -> Option<char> {
+    Some(match open {
+        '(' => ')',
+        '[' => ']',
+        '{' => '}',
+        '"' | '\'' | '`' => open,
+        _ => return None,
+    })
 }

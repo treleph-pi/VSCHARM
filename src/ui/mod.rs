@@ -4,6 +4,7 @@ mod extension_webview;
 pub(crate) mod icons;
 mod input;
 mod integration;
+mod terminal;
 mod view;
 mod window_chrome;
 
@@ -19,7 +20,7 @@ use std::{
 use vela_editor::{
     editor::Document,
     extensions::{CatalogEntry, Host, Installed, Store},
-    services::{protocol::Client, terminal::Terminal},
+    services::protocol::Client,
     syntax::{self, Syntax},
     workspace::{self, Entry, SavedDocument, Session, Settings},
 };
@@ -40,6 +41,7 @@ struct Tab {
     folds: Vec<(usize, usize)>,
     syntax_task: Option<Task<()>>,
     changed_at: Instant,
+    caret_motion: Option<canvas::CaretMotion>,
 }
 
 impl Tab {
@@ -57,6 +59,7 @@ impl Tab {
             folds: Vec::new(),
             syntax_task: None,
             changed_at: Instant::now(),
+            caret_motion: None,
         }
     }
 
@@ -118,6 +121,7 @@ enum PromptMode {
     Open,
     Folder,
     SaveAs,
+    SaveAndRun,
     Find,
     Replace(String),
     Extension,
@@ -189,6 +193,7 @@ enum ExtensionRequest {
 
 enum Panel {
     Terminal,
+    Run,
     Output,
     Problems,
     Debug,
@@ -228,10 +233,8 @@ pub struct Workbench {
     extension_sync_task: Option<Task<()>>,
     session_lock: std::sync::Arc<std::sync::Mutex<()>>,
     session_generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
-    terminal: Option<Terminal>,
-    terminal_starting: bool,
-    terminal_generation: u64,
-    screen: vt100::Parser,
+    terminal: terminal::Session,
+    run: terminal::Session,
     panel: Option<Panel>,
     git_text: String,
     output: HashMap<String, String>,
@@ -497,10 +500,8 @@ impl Workbench {
             extension_sync_task: None,
             session_lock: Default::default(),
             session_generation: Default::default(),
-            terminal: None,
-            terminal_starting: false,
-            terminal_generation: 0,
-            screen: vt100::Parser::new(10, 100, 2000),
+            terminal: terminal::Session::new(),
+            run: terminal::Session::new(),
             panel: None,
             git_text: String::new(),
             output: HashMap::new(),
@@ -717,9 +718,8 @@ impl Workbench {
                         this.folder = Some(folder);
                         this.files = files;
                         this.side = Side::Files;
-                        this.terminal = None;
-                        this.terminal_generation += 1;
-                        this.terminal_starting = false;
+                        this.terminal.reset();
+                        this.run.reset();
                         this.panel = None;
                         this.servers.clear();
                         this.host_restarts = 0;
@@ -777,11 +777,26 @@ impl Workbench {
     }
 
     fn save(&mut self, target: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_then(target, false, window, cx);
+    }
+
+    fn save_then(
+        &mut self,
+        target: Option<PathBuf>,
+        run: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(tab) = self.active_tab() else {
             return;
         };
         let Some(path) = target.or_else(|| tab.document.path.clone()) else {
-            self.prompt(PromptMode::SaveAs, "Save file as", "", window, cx);
+            let mode = if run {
+                PromptMode::SaveAndRun
+            } else {
+                PromptMode::SaveAs
+            };
+            self.prompt(mode, "Save file as", "", window, cx);
             return;
         };
         let path = std::path::absolute(&path).unwrap_or(path);
@@ -838,6 +853,9 @@ impl Workbench {
                             "Saved {}",
                             path.file_name().unwrap_or_default().to_string_lossy()
                         );
+                        if run && this.tab_index(id).is_some() {
+                            this.launch_file(path, window, cx);
+                        }
                     }
                     Err(error) => this.status = format!("Save: {error:#}"),
                 }
