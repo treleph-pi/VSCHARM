@@ -3,12 +3,18 @@ name: Release
 on:
   push:
     tags: ['v[0-9]*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing annotated release tag
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -22,6 +28,8 @@ jobs:
       CARGO_PROFILE_RELEASE_STRIP: symbols
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
       - name: Select Rust
         run: rustup toolchain install 1.93 --profile minimal
       - name: Install Linux dependencies
@@ -37,13 +45,22 @@ jobs:
         run: |
           mkdir dist
           tar -czf "dist/VSCHARM-${RUNNER_OS}-${RUNNER_ARCH}.tar.gz" \
-            README.md docs/third-party.md -C target/release vela vela-webview
+            README.md docs/third-party.md third_party/vscode-oniguruma/LICENSE.txt \
+            third_party/vscode-oniguruma/NOTICES.txt third_party/vscode-textmate/LICENSE.md \
+            third_party/xattr/LICENSE-APACHE third_party/xattr/LICENSE-MIT \
+            -C target/release vela vela-webview
       - name: Package Windows binaries
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path dist
-          Compress-Archive -Path README.md, docs/third-party.md, target/release/vela.exe, target/release/vela-webview.exe -DestinationPath "dist/VSCHARM-Windows-$env:RUNNER_ARCH.zip"
+          $files = @(
+            'README.md', 'docs/third-party.md', 'third_party/vscode-oniguruma/LICENSE.txt',
+            'third_party/vscode-oniguruma/NOTICES.txt', 'third_party/vscode-textmate/LICENSE.md',
+            'third_party/xattr/LICENSE-APACHE', 'third_party/xattr/LICENSE-MIT',
+            'target/release/vela.exe', 'target/release/vela-webview.exe'
+          )
+          Compress-Archive -Path $files -DestinationPath "dist/VSCHARM-Windows-$env:RUNNER_ARCH.zip"
       - name: Upload archive
         uses: actions/upload-artifact@v4
         with:
@@ -68,7 +85,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           git for-each-ref --format='%(contents)' "refs/tags/$RELEASE_TAG" > release-notes.md
           test -s release-notes.md
