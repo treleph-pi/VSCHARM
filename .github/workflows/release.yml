@@ -30,6 +30,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: refs/tags/${{ inputs.tag || github.ref_name }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - name: Select Rust
         run: rustup toolchain install 1.93 --profile minimal
       - name: Install Linux dependencies
@@ -39,6 +42,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends build-essential pkg-config libfontconfig1-dev libfreetype6-dev libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan1 mesa-vulkan-drivers libgtk-3-dev libwebkit2gtk-4.1-dev
       - name: Build editor and WebView companion
         run: cargo +1.93 build --release --locked --features webviews --bins
+      - name: Verify behavior
+        run: cargo +1.93 test --release --locked --features webviews --test behavior
       - name: Package Linux or macOS binaries
         if: runner.os != 'Windows'
         shell: bash

@@ -205,11 +205,13 @@ function discover() {
   }
 }
 
+// Node resolves symlinked directories before assigning module.filename.
+const moduleRoot = fs.realpathSync(root);
 const originalLoad = Module._load;
 Module._load = function (id, parent, ...args) {
   if (id === 'vscode') {
-    const relative = path.relative(root, parent?.filename ?? '');
-    const owner = extensions.get(relative.split(path.sep)[0]);
+    const relative = parent?.filename && path.relative(moduleRoot, parent.filename);
+    const owner = relative && extensions.get(relative.split(path.sep)[0]);
     if (owner) return owner.api;
   }
   return originalLoad.call(this, id, parent, ...args);

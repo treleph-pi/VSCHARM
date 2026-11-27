@@ -234,6 +234,12 @@ fn node_host_activates_packages_and_exposes_providers_prompts_and_diagnostics() 
         )],
     );
     store.install_vsix(&vsix).unwrap();
+    #[cfg(unix)]
+    let store = {
+        let alias = dir.path().join("linked-extensions");
+        std::os::unix::fs::symlink(dir.path().join("extensions"), &alias).unwrap();
+        Store(alias)
+    };
     let app = RunningHost::start(&store, dir.path());
     let uri = "untitled:Probe";
     app.open("abc\ndef\nGHIJKL", "sample", uri);
