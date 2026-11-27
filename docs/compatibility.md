@@ -13,13 +13,13 @@
 | TreeView | Contributed views open in the right dock with lazy provider activation, children and items, expand/collapse/select events, item commands, and refresh. Drag-and-drop and all view features remain open. | Provider event bridge |
 | StatusBarItem | Text, visibility, disposal and command execution. Alignment, priority ordering and rich tooltips remain open. | Host-to-workbench status updates |
 | QuickPick and InputBox | Direct and stateful creation, native prompts, filtering, choice and cancellation. Quick input buttons, full validation parity and all model events remain open. | Node provider fixture for showQuickPick and showInputBox |
-| WebView | WebviewView providers open in the right dock, with lazy resolution, visibility events, local assets and two-way messages. Editor WebviewPanel uses a separate companion. Embedded panels on Linux use X11. Custom editors and serializers remain open. | WebKitGTK resource checks, provider lifecycle and message tests |
+| WebView | WebviewView providers open in the right dock, with lazy resolution, visibility events, relative local assets, same-origin messages and binary payloads. Editor WebviewPanel uses a separate companion. Embedded panels on Linux use X11. Custom editors and serializers remain open. | WebKitGTK resource checks, provider lifecycle and message tests |
 | Process isolation and metrics | Background Node process, capped automatic restart, aggregate RSS and CPU. Individual extension resource attribution and an OS sandbox for Node remain open. | Host protocol and live metrics |
 | Remaining API families | Proposed APIs, browser-only entry points, notebooks, testing, remote hosts, authentication, tasks, SCM extension API and complete VS Code language-client compatibility remain open. | Outside verified coverage |
 
 ## Extension panels
 
-The official Codex (`openai.chatgpt` 26.51120.50957) and Claude Code (`anthropic.claude-code` 2.1.332) packages were tested on Linux. Both install. Activation stops on VS Code APIs outside the current host, before their panels can render.
+The official Codex extension (`openai.chatgpt` 26.51120.50957) installs and shows its sign-in screen in the right dock on Linux/X11. The signed-in workflow and Windows panel rendering remain unverified. Claude Code (`anthropic.claude-code` 2.1.332) installs and stops during activation on VS Code APIs outside the current host.
 
 ## Python
 

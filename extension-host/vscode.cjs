@@ -4,6 +4,43 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { fileURLToPath, pathToFileURL } = require('node:url');
 
+const LogLevel = { Off: 0, Trace: 1, Debug: 2, Info: 3, Warning: 4, Error: 5 };
+
+const webviewBinaryTypes = { ArrayBuffer, DataView, Int8Array, Uint8Array, Uint8ClampedArray,
+  Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array,
+  BigInt64Array, BigUint64Array };
+
+function encodeWebviewMessage(message) {
+  return JSON.parse(JSON.stringify(message, function (key, serialized) {
+    const value = this[key];
+    if (!(value instanceof ArrayBuffer) && !ArrayBuffer.isView(value)) return serialized;
+    const buffer = value instanceof ArrayBuffer
+      ? Buffer.from(value) : Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+    return { $velaBuffer: [Buffer.isBuffer(value) ? 'Uint8Array' : value.constructor.name, buffer.toString('base64')] };
+  }) ?? 'null');
+}
+
+function decodeWebviewMessage(value) {
+  if (!value || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map(decodeWebviewMessage);
+  if (Object.keys(value).length === 1 && Array.isArray(value.$velaBuffer)) {
+    const [name, base64] = value.$velaBuffer;
+    if (Object.hasOwn(webviewBinaryTypes, name) && typeof base64 === 'string') {
+      const bytes = Uint8Array.from(Buffer.from(base64, 'base64'));
+      try { return name === 'ArrayBuffer' ? bytes.buffer : new webviewBinaryTypes[name](bytes.buffer); }
+      catch { return value; }
+    }
+  }
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, decodeWebviewMessage(item)]));
+}
+
+class TabInputText {
+  constructor(uri) { this.uri = uri; }
+}
+class TabInputCustom {
+  constructor(uri, viewType) { this.uri = uri; this.viewType = viewType; }
+}
+
 class Disposable {
   constructor(dispose) { this.callback = dispose; }
   dispose() { const cb = this.callback; this.callback = undefined; cb?.(); }
@@ -512,7 +549,7 @@ function createApi(host, extension) {
         if (uri.scheme !== 'file') return uri;
         return Uri.parse(uriOrigin + '/file/' + Buffer.from(uri.toString()).toString('hex'));
       },
-      postMessage: message => closed || !opened ? Promise.resolve(false) : bridge.request('webview.message', { key, message }),
+      postMessage: message => closed || !opened ? Promise.resolve(false) : bridge.request('webview.message', { key, message: encodeWebviewMessage(message) }),
     };
     function close() {
       if (closed) return;
@@ -608,9 +645,54 @@ function createApi(host, extension) {
     return disposable;
   }
 
+  function registerCustomEditorProvider(viewType, provider) {
+    if (host.customEditors.has(viewType)) throw new Error('A provider is already registered for ' + viewType);
+    host.customEditors.set(viewType, async (uri, options) => {
+      const source = new CancellationTokenSource();
+      const panel = webviewPanel(viewType, path.basename(uri.path), options);
+      try {
+        if (provider.openCustomDocument) {
+          const document = await provider.openCustomDocument(uri, {}, source.token);
+          panel.onDidDispose(() => document.dispose?.());
+          await provider.resolveCustomEditor(document, panel, source.token);
+        } else {
+          await provider.resolveCustomTextEditor(await host.openDocument(uri).then(editor => editor.document), panel, source.token);
+        }
+      } catch (error) {
+        panel.dispose();
+        throw error;
+      } finally {
+        source.dispose();
+      }
+    });
+    return owned(() => host.customEditors.delete(viewType));
+  }
+
+  function createOutputChannel(name, options) {
+    const output = text => bridge.emit('output.append', { name, text });
+    const clear = () => bridge.emit('output.clear', { name });
+    const appendLine = text => output(String(text) + '\n');
+    const channel = { name, append: output, appendLine, clear,
+      replace: text => { clear(); output(text); },
+      show: () => bridge.emit('output.show', { name }),
+      hide: () => bridge.emit('output.hide', { name }),
+      dispose: () => bridge.emit('output.remove', { name }) };
+    if (!options?.log) return channel;
+    const log = (level, label) => (message, ...args) => {
+      if (level >= LogLevel.Info) appendLine(`[${label}] ${[message, ...args].map(String).join(' ')}`);
+    };
+    return Object.assign(channel, {
+      logLevel: LogLevel.Info, onDidChangeLogLevel: host.events.logLevel.event,
+      trace: log(LogLevel.Trace, 'trace'), debug: log(LogLevel.Debug, 'debug'),
+      info: log(LogLevel.Info, 'info'), warn: log(LogLevel.Warning, 'warn'),
+      error: log(LogLevel.Error, 'error'),
+    });
+  }
+
   const events = host.events;
   return {
     version: '1.95.0',
+    LogLevel, TabInputText, TabInputCustom,
     Disposable, EventEmitter, Uri, Position, Range, Selection, Location, TextEdit, WorkspaceEdit,
     CompletionItem, CompletionList, Hover, Diagnostic, DiagnosticRelatedInformation,
     MarkdownString, SnippetString, ThemeColor, ThemeIcon, TreeItem, CancellationTokenSource,
@@ -692,6 +774,16 @@ function createApi(host, extension) {
       }),
     },
     window: {
+      get state() { return host.windowState; },
+      onDidChangeWindowState: events.windowState.event,
+      onDidChangeTerminalShellIntegration: events.terminalShellIntegration.event,
+      registerUriHandler(handler) {
+        if (host.uriHandlers.has(extension.id)) throw new Error('An extension URI handler is already registered');
+        host.uriHandlers.set(extension.id, handler);
+        return owned(() => host.uriHandlers.delete(extension.id));
+      },
+      registerCustomEditorProvider,
+      tabGroups: host.tabGroups,
       get activeTextEditor() { return host.active; },
       get visibleTextEditors() { return host.active ? [host.active] : []; },
       onDidChangeActiveTextEditor: events.active.event,
@@ -734,17 +826,11 @@ function createApi(host, extension) {
       createWebviewPanel: webviewPanel,
       registerWebviewViewProvider,
       registerTreeDataProvider(name, provider) { return tree(name, { treeDataProvider: provider }); },
-      createOutputChannel(name) {
-        const output = text => bridge.emit('output.append', { name, text });
-        const clear = () => bridge.emit('output.clear', { name });
-        return { name, append: output, appendLine: text => output(text + '\n'), clear,
-          replace: text => { clear(); output(text); },
-          show: () => bridge.emit('output.show', { name }),
-          hide: () => bridge.emit('output.hide', { name }),
-          dispose: () => bridge.emit('output.remove', { name }) };
-      },
+      createOutputChannel,
+
     },
     languages: {
+      registerCodeLensProvider: (selector, provider) => registerProvider("codeLens", selector, provider),
       createDiagnosticCollection: diagnosticCollection,
       onDidChangeDiagnostics: events.diagnostics.event,
       getDiagnostics: uri => host.getDiagnostics(uri),
@@ -762,6 +848,11 @@ function createApi(host, extension) {
     env: {
       appName: 'VSCHARM', appHost: 'desktop', language: 'en', uriScheme: 'vela', uiKind: 1,
       isTelemetryEnabled: false,
+      async openExternal(uri) {
+        if (uri.scheme === 'vela') return host.handleUri(uri);
+        if (!['http', 'https'].includes(uri.scheme)) return false;
+        return bridge.request('external.open', { url: uri.toString() });
+      },
       clipboard: {
         readText: () => bridge.request('clipboard.read', {}),
         writeText: text => bridge.request('clipboard.write', { text }),
@@ -785,4 +876,4 @@ function matchSelector(selector, document) {
   return selector.language === '*' || selector.scheme === '*' ? 5 : 10;
 }
 
-module.exports = { createApi, EventEmitter, Uri, Position, Range, Selection, TextDocument, TextEditor, matchSelector, token, snippetText };
+module.exports = { TabInputText, decodeWebviewMessage, createApi, EventEmitter, Uri, Position, Range, Selection, TextDocument, TextEditor, matchSelector, token, snippetText };

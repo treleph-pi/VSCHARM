@@ -30,9 +30,14 @@ impl DockedWebview {
     ) -> Result<Self> {
         let config: Config = serde_json::from_value(config)?;
         let resources = Resources::new(&config);
-        let builder = webview::builder(&resources, config.enable_scripts, move |event| {
-            let _ = events.try_send(event);
-        })
+        let builder = webview::builder(
+            &resources,
+            config.enable_scripts,
+            config.light,
+            move |event| {
+                let _ = events.try_send(event);
+            },
+        )
         .with_visible(false)
         .with_focused(false);
         #[cfg(target_os = "linux")]

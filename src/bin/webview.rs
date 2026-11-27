@@ -38,9 +38,14 @@ fn main() -> Result<()> {
     }
     let window = window_builder.build(&event_loop)?;
     let page_loaded = event_loop.create_proxy();
-    let builder = webview::builder(&resources, config.enable_scripts, move |event| {
-        let _ = page_loaded.send_event(Input::Page(event));
-    });
+    let builder = webview::builder(
+        &resources,
+        config.enable_scripts,
+        config.light,
+        move |event| {
+            let _ = page_loaded.send_event(Input::Page(event));
+        },
+    );
     #[cfg(target_os = "linux")]
     let webview = builder.build_gtk(window.default_vbox().context("Missing Gtk container")?)?;
     #[cfg(not(target_os = "linux"))]

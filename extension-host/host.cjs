@@ -5,7 +5,7 @@ const path = require('node:path');
 const readline = require('node:readline');
 const { Module, createRequire } = require('node:module');
 const { createTextMate } = require('./textmate.cjs');
-const { createApi, EventEmitter, Uri, Position, Range, Selection, TextDocument, TextEditor, matchSelector, token } = require('./vscode.cjs');
+const { TabInputText, decodeWebviewMessage, createApi, EventEmitter, Uri, Position, Range, Selection, TextDocument, TextEditor, matchSelector, token } = require('./vscode.cjs');
 
 const root = path.resolve(process.argv[2]);
 const workspace = process.argv[3] && path.resolve(process.argv[3]);
@@ -56,6 +56,9 @@ const providers = new Set();
 const trees = new Map();
 const webviews = new Map();
 const webviewProviders = new Map();
+const customEditors = new Map();
+const uriHandlers = new Map();
+const tabs = new Map();
 const prompts = new Map();
 const documents = new Map();
 const diagnostics = new Map();
@@ -63,12 +66,50 @@ const folder = workspace ? { uri: Uri.file(workspace), name: path.basename(works
 const defaults = Object.create(null);
 const settingsFile = workspace && path.join(workspace, '.vela', 'settings.json');
 const overrides = settingsFile ? readJson(settingsFile, {}) : {};
-const events = Object.fromEntries(['open', 'close', 'change', 'save', 'active', 'selection', 'configuration', 'folders', 'diagnostics']
+const events = Object.fromEntries(['open', 'close', 'change', 'save', 'active', 'selection', 'configuration', 'folders', 'diagnostics', 'tabs', 'tabGroups', 'windowState', 'terminalShellIntegration', 'logLevel']
   .map(event => [event, new EventEmitter()]));
+
+const tabGroup = {
+  viewColumn: 1, isActive: true,
+  get tabs() { return [...tabs.values()]; },
+  get activeTab() { return tabs.get(host.active?.document.uri.toString()); },
+};
+const tabGroups = {
+  all: [tabGroup], activeTabGroup: tabGroup,
+  onDidChangeTabs: events.tabs.event, onDidChangeTabGroups: events.tabGroups.event,
+};
+
+function updateTabs(editor, created = false) {
+  const document = editor.document;
+  const id = document.uri.toString();
+  const prior = tabs.get(id);
+  if (prior && prior.isDirty === document.isDirty && prior.isActive === (host.active === editor)) return;
+  const changed = [];
+  for (const [key, tab] of tabs) {
+    if (key !== id && tab.isActive && host.active === editor) {
+      tab.isActive = false;
+      changed.push(tab);
+    }
+  }
+  const tab = prior ?? { input: new TabInputText(document.uri), label: path.basename(document.uri.path), group: tabGroup,
+    isPinned: false, isPreview: false };
+  tab.isActive = host.active === editor;
+  tab.isDirty = document.isDirty;
+  tabs.set(id, tab);
+  if (prior) changed.push(tab);
+  events.tabs.fire({ opened: created || !prior ? [tab] : [], closed: [], changed });
+}
 
 const host = {
   bridge, commands, commandContributions, extensions, providers, trees, webviews, webviewProviders, prompts, documents, diagnostics,
   folder, defaults, overrides, events, counter: 0, active: undefined,
+  customEditors, uriHandlers, tabGroups, windowState: { focused: false, active: false },
+  async handleUri(uri) {
+    const handler = uri.scheme === 'vela' && uriHandlers.get(uri.authority.toLowerCase());
+    if (!handler) return false;
+    await handler.handleUri(uri);
+    return true;
+  },
   configuration: () => ({ ...defaults, ...overrides }),
   async updateConfiguration(key, value) {
     if (!settingsFile) throw new Error('A workspace folder is required');
@@ -88,6 +129,15 @@ const host = {
   async execute(id, args = []) {
     await activateEvent('onCommand:' + id);
     if (commands.has(id)) return commands.get(id).invoke(...args);
+    if (id === 'vscode.openWith' && customEditors.has(args[1])) {
+      return customEditors.get(args[1])(typeof args[0] === 'string' ? Uri.parse(args[0]) : args[0], args[2]);
+    }
+    if (id === 'vscode.executeCodeLensProvider') {
+      const editor = await host.openDocument(args[0]);
+      const lenses = [...providers].filter(item => item.kind === 'codeLens' && matchSelector(item.selector, editor.document));
+      const results = await Promise.allSettled(lenses.map(item => item.provider.provideCodeLenses(editor.document, token)));
+      return results.flatMap(result => result.status === 'fulfilled' ? result.value ?? [] : []);
+    }
     return bridge.request('command.builtin', { id, args });
   },
   async message(level, message, items) {
@@ -111,6 +161,7 @@ const host = {
       editor.document.update(data);
     }
     if (data.active) host.active = editor;
+    updateTabs(editor, created);
     if (created) events.open.fire(editor.document);
     if (data.active && host.lastActive !== editor) {
       host.lastActive = editor;
@@ -297,6 +348,12 @@ async function provide(params) {
 
 async function handle(method, params) {
   switch (method) {
+    case 'window.state':
+      if (host.windowState.focused !== params.focused) {
+        host.windowState = { focused: params.focused, active: params.focused };
+        events.windowState.fire(host.windowState);
+      }
+      return;
     case 'document.sync': {
       const editor = host.syncDocument(params);
       await activateEvent('onLanguage:' + editor.document.languageId);
@@ -324,6 +381,7 @@ async function handle(method, params) {
       }
       if (params.active && host.active !== editor) {
         host.active = host.lastActive = editor;
+        updateTabs(editor);
         events.active.fire(editor);
       }
       if (previous !== JSON.stringify(editor.selections)) events.selection.fire({ textEditor: editor, selections: editor.selections });
@@ -333,6 +391,9 @@ async function handle(method, params) {
       const editor = documents.get(params.uri);
       if (!editor) return;
       documents.delete(params.uri);
+      const tab = tabs.get(params.uri);
+      tabs.delete(params.uri);
+      if (tab) events.tabs.fire({ opened: [], closed: [tab], changed: [] });
       textMate.cancel(params.uri);
       editor.document.isClosed = true;
       events.close.fire(editor.document);
@@ -358,7 +419,7 @@ async function handle(method, params) {
       return;
     }
     case 'view.visible': webviewProviders.get(params.id)?.setVisible(params.visible); return;
-    case 'webview.received': webviews.get(params.key)?.received.fire(params.message); return;
+    case 'webview.received': webviews.get(params.key)?.received.fire(decodeWebviewMessage(params.message)); return;
     case 'webview.closed': webviews.get(params.key)?.close(); return;
     case 'tree.activate': await activateEvent('onView:' + params.id); return true;
     case 'tree.list': return trees.get(params.key)?.list(params.parent);

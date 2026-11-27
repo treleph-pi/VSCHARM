@@ -20,12 +20,39 @@ const SCRIPT: &str = r#"
 (() => {
   const send = window.ipc.postMessage.bind(window.ipc);
   let state, acquired = false;
+  const binaryTypes = { ArrayBuffer, DataView, Int8Array, Uint8Array, Uint8ClampedArray,
+    Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array,
+    BigInt64Array, BigUint64Array };
+  function encode(_key, value) {
+    if (!(value instanceof ArrayBuffer) && !ArrayBuffer.isView(value)) return value;
+    const bytes = value instanceof ArrayBuffer
+      ? new Uint8Array(value) : new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+    let text = "";
+    for (let index = 0; index < bytes.length; index += 8192) {
+      text += String.fromCharCode(...bytes.subarray(index, index + 8192));
+    }
+    return { $velaBuffer: [value.constructor.name, btoa(text)] };
+  }
+  function decode(_key, value) {
+    if (!value || typeof value !== "object" || Object.keys(value).length !== 1 ||
+        !Array.isArray(value.$velaBuffer)) return value;
+    const [name, base64] = value.$velaBuffer;
+    if (!Object.hasOwn(binaryTypes, name) || typeof base64 !== "string") return value;
+    try {
+      const bytes = Uint8Array.from(atob(base64), char => char.charCodeAt(0));
+      return name === "ArrayBuffer" ? bytes.buffer : new binaryTypes[name](bytes.buffer);
+    } catch { return value; }
+  }
+  Object.defineProperty(window, "__velaReceiveMessage", { value: wire =>
+    window.dispatchEvent(new MessageEvent("message", {
+      data: JSON.parse(wire, decode), origin: window.location.origin, source: window
+    })) });
   Object.defineProperty(window, "acquireVsCodeApi", {
     value: () => {
       if (acquired) throw new Error("The VS Code API was already acquired");
       acquired = true;
       return Object.freeze({
-        postMessage: message => send(JSON.stringify({type: "message", message})),
+        postMessage: message => send(JSON.stringify({type: "message", message}, encode)),
         getState: () => state,
         setState: value => (state = value)
       });
@@ -40,6 +67,7 @@ pub struct Config {
     pub title: String,
     html: String,
     pub enable_scripts: bool,
+    pub light: Option<bool>,
     roots: Vec<PathBuf>,
 }
 
@@ -65,9 +93,55 @@ impl Resources {
     }
 }
 
+fn theme_script(light: bool) -> String {
+    let (kind, foreground, background, sidebar, button, button_text) = if light {
+        (
+            "vscode-light",
+            "#253040",
+            "#fbfcf9",
+            "#f3f5f1",
+            "#426132",
+            "#ffffff",
+        )
+    } else {
+        (
+            "vscode-dark",
+            "#d6e2f0",
+            "#10161f",
+            "#141b25",
+            "#c9ec9c",
+            "#23371a",
+        )
+    };
+    format!(
+        r#"
+        (() => {{
+            const theme = () => {{
+                if (!document.body) return false;
+                document.body.classList.add("{kind}");
+                document.body.dataset.vscodeThemeKind = "{kind}";
+                const style = document.documentElement.style;
+                style.setProperty("--vscode-foreground", "{foreground}");
+                style.setProperty("--vscode-editor-foreground", "{foreground}");
+                style.setProperty("--vscode-editor-background", "{background}");
+                style.setProperty("--vscode-sideBar-background", "{sidebar}");
+                style.setProperty("--vscode-button-background", "{button}");
+                style.setProperty("--vscode-button-foreground", "{button_text}");
+                return true;
+            }};
+            if (!theme()) {{
+                const observer = new MutationObserver(() => {{ if (theme()) observer.disconnect(); }});
+                observer.observe(document, {{ childList: true, subtree: true }});
+            }}
+        }})();
+    "#
+    )
+}
+
 pub fn builder(
     resources: &Arc<RwLock<Resources>>,
     enable_scripts: bool,
+    light: Option<bool>,
     events: impl Fn(Value) + Clone + 'static,
 ) -> WebViewBuilder<'static> {
     let handler_resources = Arc::clone(resources);
@@ -91,6 +165,11 @@ pub fn builder(
         })
         .with_url(INTERNAL);
     if enable_scripts {
+        let builder = if let Some(light) = light {
+            builder.with_initialization_script_for_main_only(&theme_script(light), true)
+        } else {
+            builder
+        };
         builder
             .with_initialization_script_for_main_only(SCRIPT, true)
             .with_ipc_handler(move |request| {
@@ -110,9 +189,7 @@ pub fn builder(
 pub fn deliver(webview: &wry::WebView, value: &Value) -> Result<()> {
     // Transport JSON as data, including embedded quotes, slashes and unicode.
     let json = serde_json::to_string(&value.to_string())?;
-    webview.evaluate_script(&format!(
-        "window.dispatchEvent(new MessageEvent('message', {{data: JSON.parse({json})}}));"
-    ))?;
+    webview.evaluate_script(&format!("window.__velaReceiveMessage({json});"))?;
     Ok(())
 }
 
@@ -129,7 +206,8 @@ fn serve(resources: &RwLock<Resources>, request: Request<Vec<u8>>) -> Response<C
                 resources.html.as_bytes().to_vec(),
             ));
         }
-        let encoded = target.strip_prefix("/file/").context("Unknown resource")?;
+        let resource = target.strip_prefix("/file/").context("Unknown resource")?;
+        let (encoded, relative) = resource.split_once('/').unwrap_or((resource, ""));
         ensure!(
             encoded.len() <= 16_384 && encoded.len().is_multiple_of(2),
             "Invalid resource path"
@@ -138,7 +216,21 @@ fn serve(resources: &RwLock<Resources>, request: Request<Vec<u8>>) -> Response<C
         for chunk in encoded.as_bytes().chunks_exact(2) {
             bytes.push(u8::from_str_radix(std::str::from_utf8(chunk)?, 16)?);
         }
-        let path = Url::parse(std::str::from_utf8(&bytes)?)?
+        let mut file_url = Url::parse(std::str::from_utf8(&bytes)?)?;
+        if !relative.is_empty() {
+            let base_url = file_url.clone();
+            file_url
+                .path_segments_mut()
+                .map_err(|()| anyhow::anyhow!("Invalid resource URL"))?
+                .pop_if_empty()
+                .push("");
+            file_url = file_url.join(relative)?;
+            ensure!(
+                file_url.scheme() == "file" && file_url.host_str() == base_url.host_str(),
+                "Expected a local resource"
+            );
+        }
+        let path = file_url
             .to_file_path()
             .map_err(|_| anyhow::anyhow!("Expected file path"))?;
         let path = path.canonicalize()?;

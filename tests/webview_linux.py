@@ -19,6 +19,26 @@ def run(binary):
         private = Path(root) / "private.css"
         private.write_text("body { color: rgb(9, 9, 9) !important }")
         blocked = "vela-resource://localhost/file/" + private.as_uri().encode().hex()
+        base = "vela-resource://localhost/file/" + assets.as_uri().encode().hex() + "/"
+        modules = assets / "modules"
+        modules.mkdir()
+        (modules / "message.js").write_text('export const message = "module-loaded";')
+        (modules / "entry.js").write_text("""
+            import { message } from './message.js';
+            const vscode = acquireVsCodeApi();
+            addEventListener("load", () => vscode.postMessage({
+                color: getComputedStyle(document.body).color, module: message
+            }));
+            addEventListener("message", event => {
+                if (event.origin !== window.location.origin) return;
+                const sample = event.data.binary;
+                if (sample) {
+                    vscode.postMessage({receivedBinary: sample instanceof Uint8Array, binary: sample.subarray(1)});
+                } else {
+                    vscode.postMessage(event.data);
+                }
+            });
+        """)
         child = subprocess.Popen(
             [binary], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             env=os.environ, bufsize=0,
@@ -46,22 +66,22 @@ def run(binary):
         try:
             send({
                 "title": "Vela WebView test", "roots": [str(assets)], "enableScripts": True,
-                "html": f'''<link rel="stylesheet" href="{resource}">
+                "html": f'''<base href="{base}">
+                  <link rel="stylesheet" href="{resource}">
                   <link rel="stylesheet" href="{blocked}">
-                  <script>
-                    const vscode = acquireVsCodeApi();
-                    addEventListener("load", () => vscode.postMessage({{
-                      color: getComputedStyle(document.body).color
-                    }}));
-                    addEventListener("message", event => vscode.postMessage(event.data));
-                  </script><body>Companion test</body>''',
+                  <script type="module" src="./modules/entry.js"></script>
+                  <body>Companion test</body>''',
             })
             events = [receive(), receive()]
             assert {"method": "ready"} in events, events
-            assert {"method": "message", "message": {"color": "rgb(1, 2, 3)"}} in events, events
+            assert {"method": "message", "message": {"color": "rgb(1, 2, 3)", "module": "module-loaded"}} in events, events
             message = {"roundtrip": '雪 & "⛄"'}
             send({"method": "message", "message": message})
             assert receive() == {"method": "message", "message": message}
+            send({"method": "message", "message": {"binary": {"$velaBuffer": ["Uint8Array", "BwgJ"]}}})
+            assert receive() == {"method": "message", "message": {
+                "receivedBinary": True, "binary": {"$velaBuffer": ["Uint8Array", "CAk="]}
+            }}
             send({"method": "dispose"})
             assert child.wait(timeout=8) == 0
         finally:

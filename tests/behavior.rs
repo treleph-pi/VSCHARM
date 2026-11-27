@@ -254,13 +254,24 @@ fn extension_webview_resolves_on_open_and_receives_visibility_and_page_messages(
         &[(
             "extension/main.cjs",
             r#"
-            const { window } = require('vscode');
+            const { window, LogLevel, TabInputText } = require('vscode');
             exports.activate = context => {
+              const output = window.createOutputChannel('Panel fixture', {log: true});
+              if (!window.state.focused || output.logLevel !== LogLevel.Info ||
+                  !(window.tabGroups.activeTabGroup.activeTab.input instanceof TabInputText)) {
+                throw new Error('Expected an active window and text tab');
+              }
+              output.info('Opening panel');
               context.subscriptions.push(window.registerWebviewViewProvider('sample.notes', {
                 resolveWebviewView(view) {
                   view.webview.options = { enableScripts: true };
                   view.onDidChangeVisibility(() => window.showInformationMessage('visible:' + view.visible));
-                  view.webview.onDidReceiveMessage(message => window.showInformationMessage(message));
+                  view.webview.onDidReceiveMessage(message => {
+                    if (message instanceof Uint8Array) {
+                      return view.webview.postMessage(message.subarray(1));
+                    }
+                    return window.showInformationMessage(message);
+                  });
                   view.webview.html = '<h1>Notes</h1>';
                 },
               }));
@@ -270,9 +281,15 @@ fn extension_webview_resolves_on_open_and_receives_visibility_and_page_messages(
     );
     store.install_vsix(&vsix).unwrap();
     let app = RunningHost::start(&store, dir.path());
+    app.open("notes", "plaintext", "untitled:Notes");
+    app.host
+        .send("window.state", json!({"focused": true}))
+        .unwrap();
     app.host
         .send("view.open", json!({"id": "sample.notes"}))
         .unwrap();
+    let log = app.event("output.append");
+    assert_eq!(log["params"]["text"], "[info] Opening panel\n");
     let open = app.event("webview.open");
     assert_eq!(open["params"]["viewId"], "sample.notes");
     assert_eq!(open["params"]["html"], "<h1>Notes</h1>");
@@ -289,6 +306,22 @@ fn extension_webview_resolves_on_open_and_receives_visibility_and_page_messages(
         )
         .unwrap();
     assert_eq!(app.event("notice")["params"]["message"], "page reply");
+    app.host
+        .send(
+            "webview.received",
+            json!({
+                "key": open["params"]["key"], "message": {"$velaBuffer": ["Uint8Array", "BwgJ"]}
+            }),
+        )
+        .unwrap();
+    let reply = app.event("webview.message");
+    assert_eq!(
+        reply["params"]["message"],
+        json!({"$velaBuffer": ["Uint8Array", "CAk="]})
+    );
+    app.host
+        .respond(&reply["id"], Value::Bool(true), None)
+        .unwrap();
     app.host
         .send(
             "view.visible",

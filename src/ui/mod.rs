@@ -451,8 +451,11 @@ impl Workbench {
             }
         })
         .detach();
-        cx.observe_window_activation(window, |_, _, cx| cx.notify())
-            .detach();
+        cx.observe_window_activation(window, |this, window, cx| {
+            this.update_extension_window_state(window);
+            cx.notify();
+        })
+        .detach();
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
             if let Ok(()) = weak.update(cx, |this, _| {

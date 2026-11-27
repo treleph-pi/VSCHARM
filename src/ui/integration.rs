@@ -518,12 +518,20 @@ impl Workbench {
         }
     }
 
+    pub(super) fn update_extension_window_state(&self, window: &Window) {
+        self.host_send(
+            "window.state",
+            json!({"focused": window.is_window_active()}),
+        );
+    }
+
     fn host_event(&mut self, event: Value, window: &mut Window, cx: &mut Context<Self>) {
         let p = &event["params"];
         let key = p["key"].as_str().unwrap_or_default();
         let method = event["method"].as_str().unwrap_or_default();
         match method {
             "ready" => {
+                self.update_extension_window_state(window);
                 let ids: Vec<_> = self.tabs.iter().map(|tab| tab.id).collect();
                 for id in ids {
                     self.sync_document(id, false);
@@ -649,6 +657,16 @@ impl Workbench {
                 let text = p["text"].as_str().unwrap_or_default();
                 cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
                 self.host_response(&event["id"], Value::Null, None);
+            }
+            "external.open" => {
+                let url = p["url"]
+                    .as_str()
+                    .and_then(|value| Url::parse(value).ok())
+                    .filter(|url| matches!(url.scheme(), "http" | "https") && url.host().is_some());
+                if let Some(url) = &url {
+                    cx.open_url(url.as_str());
+                }
+                self.host_response(&event["id"], json!(url.is_some()), None);
             }
             "command.builtin" => {
                 let id = p["id"].as_str().unwrap_or_default();
@@ -836,7 +854,9 @@ impl Workbench {
             }
             "webview.open" => {
                 if let Some(id) = p["viewId"].as_str() {
-                    self.open_docked_webview(id, key, p.clone(), event["id"].clone(), window, cx);
+                    let mut config = p.clone();
+                    config["light"] = json!(self.light);
+                    self.open_docked_webview(id, key, config, event["id"].clone(), window, cx);
                 } else {
                     self.open_webview(key.to_owned(), p.clone(), event["id"].clone(), window, cx);
                 }
@@ -2327,6 +2347,7 @@ impl Workbench {
                         match value["method"].as_str() {
                             Some("page.loaded") => panel.ready(),
                             Some("message") => {
+                                panel.ready();
                                 this.host_send(
                                     "webview.received",
                                     json!({"key": key, "message": value["message"]}),
