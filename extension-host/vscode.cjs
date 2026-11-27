@@ -482,7 +482,7 @@ function createApi(host, extension) {
     });
   }
 
-  function webviewPanel(viewType, title, showOptions, options = {}) {
+  function webviewPanel(viewType, title, showOptions, options = {}, viewId) {
     const key = extension.id + ':' + ++host.counter;
     const uriOrigin = process.platform === 'win32' ? 'http://vela-resource.localhost' : 'vela-resource://localhost';
     const received = new EventEmitter();
@@ -491,6 +491,7 @@ function createApi(host, extension) {
     let html = '';
     let opened = false;
     let closed = false;
+    let visible = true;
     const webview = {
       get html() { return html; },
       set html(value) {
@@ -501,7 +502,7 @@ function createApi(host, extension) {
           opened = true;
           const roots = (webview.options.localResourceRoots ?? [extension.context.extensionUri, ...(host.folder ? [host.folder.uri] : [])])
             .filter(uri => uri.scheme === 'file').map(uri => uri.fsPath);
-          bridge.request('webview.open', { key, title, html, roots, enableScripts: webview.options.enableScripts === true })
+          bridge.request('webview.open', { key, viewId, title, html, roots, enableScripts: webview.options.enableScripts === true })
             .catch(error => { bridge.emit('notice', { level: 'error', message: String(error) }); close(); });
         }
       },
@@ -526,13 +527,25 @@ function createApi(host, extension) {
       webview, viewType, options,
       get viewColumn() { return typeof showOptions === 'number' ? showOptions : showOptions?.viewColumn ?? 1; },
       get active() { return opened && !closed; },
-      get visible() { return opened && !closed; },
+      get visible() { return (viewId ? visible : opened) && !closed; },
       get title() { return title; },
-      set title(value) { title = value; bridge.emit('webview.update', { key, method: 'title', title }); },
+      set title(value) {
+        title = value;
+        if (viewId) bridge.emit('view.title', { id: viewId, title: value });
+        else bridge.emit('webview.update', { key, method: 'title', title: value });
+      },
+      setVisible(value) {
+        if (closed || visible === value) return;
+        visible = value;
+        states.fire();
+      },
+      onDidChangeVisibility: states.event,
       onDidDispose: disposed.event,
       onDidChangeViewState: states.event,
       reveal() {
-        if (!closed && opened) {
+        if (viewId && !closed) {
+          bridge.emit('view.show', { id: viewId });
+        } else if (!closed && opened) {
           bridge.emit('webview.update', { key, method: 'reveal' });
           states.fire({ webviewPanel: panel });
         }
@@ -542,6 +555,57 @@ function createApi(host, extension) {
     host.webviews.set(key, { received, close });
     subscriptions.push(panel);
     return panel;
+  }
+
+  function registerWebviewViewProvider(id, provider) {
+    if (host.webviewProviders.has(id)) throw new Error('A provider is already registered for ' + id);
+    let panel;
+    let resolving;
+    let visible = false;
+    const registration = {
+      setVisible(value) {
+        visible = value;
+        panel?.setVisible(value);
+      },
+      async open() {
+        visible = true;
+        if (resolving) return resolving;
+        if (panel) return panel.setVisible(true);
+        panel = webviewPanel(id, id, undefined, {}, id);
+        const publicView = {
+          viewType: id,
+          webview: panel.webview,
+          get visible() { return panel.visible; },
+          get title() { return panel.title; },
+          set title(value) { panel.title = value; },
+          onDidChangeVisibility: panel.onDidChangeVisibility,
+          onDidDispose: panel.onDidDispose,
+          show: () => panel.reveal(),
+        };
+        const cancellation = new CancellationTokenSource();
+        resolving = Promise.resolve().then(() =>
+          provider.resolveWebviewView(publicView, { state: undefined }, cancellation.token)
+        );
+        try {
+          await resolving;
+          panel.setVisible(visible);
+        } catch (error) {
+          panel.dispose();
+          panel = undefined;
+          throw error;
+        } finally {
+          resolving = undefined;
+          cancellation.dispose();
+        }
+      },
+    };
+    host.webviewProviders.set(id, registration);
+    const disposable = new Disposable(() => {
+      host.webviewProviders.delete(id);
+      panel?.dispose();
+    });
+    subscriptions.push(disposable);
+    return disposable;
   }
 
   const events = host.events;
@@ -668,6 +732,7 @@ function createApi(host, extension) {
       },
       createTreeView: tree,
       createWebviewPanel: webviewPanel,
+      registerWebviewViewProvider,
       registerTreeDataProvider(name, provider) { return tree(name, { treeDataProvider: provider }); },
       createOutputChannel(name) {
         const output = text => bridge.emit('output.append', { name, text });

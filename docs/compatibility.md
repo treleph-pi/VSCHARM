@@ -10,11 +10,21 @@
 | Language providers | Completion, hover, definition and formatting are accessible from the editor. Diagnostic collections populate the problems panel. Code-action providers can be registered in the host and have no command-palette entry yet. | Node provider fixture, TypeScript Language Server in the desktop |
 | Configuration | Manifest defaults, inspection, workspace overrides and updates in `.vela/settings.json`. Scope-specific and language-specific precedence is partial. | Sort Lines and Auto Close Tag read manifest defaults |
 | Themes, icons, snippets | Workbench color subset, common token-color groups, file and folder icon assets, snippet insertion with placeholder defaults. Interactive snippet tab stops, product icons and full theme inheritance remain open. | Ayu original theme in the desktop |
-| TreeView | Contributed views, lazy provider activation, children and items, expand/collapse/select events, item commands, and refresh. Drag-and-drop and all view features remain open. | Provider event bridge |
+| TreeView | Contributed views open in the right dock with lazy provider activation, children and items, expand/collapse/select events, item commands, and refresh. Drag-and-drop and all view features remain open. | Provider event bridge |
 | StatusBarItem | Text, visibility, disposal and command execution. Alignment, priority ordering and rich tooltips remain open. | Host-to-workbench status updates |
 | QuickPick and InputBox | Direct and stateful creation, native prompts, filtering, choice and cancellation. Quick input buttons, full validation parity and all model events remain open. | Node provider fixture for showQuickPick and showInputBox |
-| WebView | Separate companion, WebviewPanel HTML, local assets, CSP source, two-way messages, title, reveal and dispose. WebviewView, custom editors and serializers remain open. | WebKitGTK stylesheet, denied asset and two-way message test |
+| WebView | WebviewView providers open in the right dock, with lazy resolution, visibility events, local assets and two-way messages. Editor WebviewPanel uses a separate companion. Embedded panels on Linux use X11. Custom editors and serializers remain open. | WebKitGTK resource checks, provider lifecycle and message tests |
 | Process isolation and metrics | Background Node process, capped automatic restart, aggregate RSS and CPU. Individual extension resource attribution and an OS sandbox for Node remain open. | Host protocol and live metrics |
 | Remaining API families | Proposed APIs, browser-only entry points, notebooks, testing, remote hosts, authentication, tasks, SCM extension API and complete VS Code language-client compatibility remain open. | Outside verified coverage |
+
+## Extension panels
+
+The official Codex (`openai.chatgpt` 26.51120.50957) and Claude Code (`anthropic.claude-code` 2.1.332) packages were tested on Linux. Both install. Activation stops on VS Code APIs outside the current host, before their panels can render.
+
+## Python
+
+VSCHARM recognizes `.py` files and highlights Python syntax. Run a script with an installed Python interpreter from the integrated terminal. The debugger can connect to an installed debugpy adapter using the configuration in the README.
+
+Microsoft Python (`ms-python.python` 2026.10.0) installs from Open VSX. Its activation requires VS Code APIs beyond the current extension host, so commands such as the extension’s Run Python File are unavailable.
 
 The public extension contract and VS Code implementation guided the API shapes, activation and contributions. [VS Code Extension API](https://code.visualstudio.com/api/references/vscode-api) · [Activation events](https://code.visualstudio.com/api/references/activation-events) · [Contribution points](https://code.visualstudio.com/api/references/contribution-points) · [VS Code extension-host source](https://github.com/microsoft/vscode/blob/main/src/vs/workbench/api/common/extHost.api.impl.ts) · [Open VSX Registry API](https://github.com/eclipse-openvsx/openvsx/wiki/Registry-API)

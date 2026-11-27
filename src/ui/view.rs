@@ -1,6 +1,8 @@
 use super::{
-    CommandAction, Panel, PromptMode, Side, Workbench, canvas, icons::icon,
-    integration::ExtensionOperation, window_chrome,
+    CommandAction, Panel, PromptMode, Side, Workbench, canvas,
+    icons::{ExtensionLogo, extension_logo, icon},
+    integration::ExtensionOperation,
+    window_chrome,
 };
 use gpui::{
     Animation, AnimationExt, AnyElement, Context, Div, FontWeight, Hsla, MouseButton, Render,
@@ -9,7 +11,7 @@ use gpui::{
 };
 use serde_json::Value;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -399,7 +401,9 @@ impl Workbench {
                         linear_color_stop(theme.rail, 0.72),
                     )),
             )
-            .child(window_chrome::titlebar(window, theme, brand_mark(18.), cx))
+            .when(!window_chrome::NATIVE_TITLEBAR, |header| {
+                header.child(window_chrome::titlebar(window, theme, brand_mark(18.), cx))
+            })
             .child(
                 div()
                     .flex_1()
@@ -527,8 +531,10 @@ impl Workbench {
                                 } else {
                                     side
                                 };
-                                if this.side == Side::Git {
-                                    this.git_update(None, window, cx);
+                                match this.side {
+                                    Side::Git => this.git_update(None, window, cx),
+                                    Side::Extensions => this.open_extensions(window, cx),
+                                    _ => {}
                                 }
                                 cx.notify();
                             },
@@ -544,6 +550,329 @@ impl Workbench {
                 cx,
                 |this, window, cx| this.execute(CommandAction::Builtin("settings"), window, cx),
             ))
+    }
+
+    fn extensions_panel(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
+        let tabs = div().flex().gap_1().children(
+            [
+                ("open-vsx-tab", "Open VSX", false),
+                ("installed-tab", "Installed", true),
+            ]
+            .into_iter()
+            .map(|(id, label, installed)| {
+                button(id, label, theme, cx, move |this, _, cx| {
+                    this.show_installed_extensions = installed;
+                    cx.notify();
+                })
+                .flex_1()
+                .justify_center()
+                .h(px(40.))
+                .when(self.show_installed_extensions == installed, |tab| {
+                    tab.bg(theme.selection).text_color(theme.accent)
+                })
+            }),
+        );
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .p_2()
+            .gap_2()
+            .child(tabs)
+            .child(if self.show_installed_extensions {
+                self.installed_extensions(theme, cx)
+            } else {
+                self.catalog_panel(theme, cx)
+            })
+    }
+
+    fn catalog_panel(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
+        let catalog = &self.catalog;
+        let search = control("catalog-search", theme, cx, |this, window, cx| {
+            let query = this.catalog.query.clone();
+            this.prompt(
+                PromptMode::CatalogSearch,
+                "Search Open VSX",
+                &query,
+                window,
+                cx,
+            );
+        })
+        .h(px(40.))
+        .flex_1()
+        .min_w_0()
+        .bg(theme.raised)
+        .child(icon("search.svg", 15., theme.muted))
+        .child(div().truncate().child(if catalog.query.is_empty() {
+            "Search extensions…".to_owned()
+        } else {
+            catalog.query.clone()
+        }));
+        let mut list = div()
+            .id("catalog-list")
+            .track_scroll(&catalog.scroll)
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll();
+        let installed = self
+            .installed
+            .iter()
+            .map(|item| item.manifest.id())
+            .collect::<HashSet<_>>();
+        list = list.children(catalog.entries.iter().map(|entry| {
+            let id = entry.id();
+            let installed = installed.contains(&id.to_ascii_lowercase());
+            let name = entry
+                .display_name
+                .clone()
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| entry.name.clone());
+            let logo = entry
+                .icon_url()
+                .map(|url| ExtensionLogo::Registry(url.to_owned()));
+            let description = entry
+                .description
+                .clone()
+                .filter(|description| !description.is_empty());
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .px_2()
+                .py_2()
+                .border_b_1()
+                .border_color(theme.border)
+                .child(extension_heading(name, id.clone(), logo, theme))
+                .when_some(description, |row, description| {
+                    row.child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(theme.muted)
+                            .line_clamp(2)
+                            .child(description),
+                    )
+                })
+                .child(if installed {
+                    div()
+                        .h(px(40.))
+                        .flex()
+                        .items_center()
+                        .text_size(px(11.))
+                        .text_color(theme.muted)
+                        .child("Installed")
+                        .into_any_element()
+                } else {
+                    button(
+                        format!("catalog-install:{id}"),
+                        "Install",
+                        theme,
+                        cx,
+                        move |this, window, cx| {
+                            this.manage_extension(
+                                ExtensionOperation::Registry(id.clone()),
+                                window,
+                                cx,
+                            );
+                        },
+                    )
+                    .h(px(40.))
+                    .w(px(66.))
+                    .justify_center()
+                    .bg(theme.raised)
+                    .text_size(px(12.))
+                    .text_color(theme.accent)
+                    .when(self.extension_busy, |button| button.opacity(0.55))
+                    .into_any_element()
+                })
+        }));
+        let message = if catalog.failed {
+            Some("Couldn’t load extensions.")
+        } else if catalog.loading {
+            Some("Loading extensions…")
+        } else if catalog.entries.is_empty() {
+            Some("No extensions found.")
+        } else {
+            None
+        };
+        if let Some(message) = message {
+            list = list.child(div().p_2().text_color(theme.muted).child(message));
+        }
+        if !catalog.loading && catalog.next_offset.is_some() {
+            list = list.child(
+                button(
+                    "catalog-next",
+                    if catalog.failed { "Retry" } else { "Load more" },
+                    theme,
+                    cx,
+                    |this, window, cx| this.load_catalog(None, window, cx),
+                )
+                .h(px(40.))
+                .text_color(theme.accent),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .gap_1()
+                    .child(search)
+                    .when(!catalog.query.is_empty(), |row| {
+                        row.child(
+                            button("catalog-clear", "Clear", theme, cx, |this, window, cx| {
+                                this.load_catalog(Some(String::new()), window, cx);
+                            })
+                            .h(px(40.)),
+                        )
+                    }),
+            )
+            .child(list)
+    }
+
+    fn installed_extensions(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .when(self.installed.is_empty(), |row| {
+                row.child(
+                    div()
+                        .text_color(theme.muted)
+                        .text_size(px(12.))
+                        .px_1()
+                        .child("No installed extensions"),
+                )
+            })
+            .child(
+                div()
+                    .id("extension-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .children(self.installed.iter().map(|item| {
+                        let id = item.manifest.id();
+                        let toggle = id.clone();
+                        let update = id.clone();
+                        let panel = self
+                            .extension_views
+                            .iter()
+                            .filter(|view| {
+                                view.owner.as_deref() == Some(id.as_str())
+                                    && self.context_matches(&view.condition)
+                            })
+                            .max_by_key(|view| view.webview)
+                            .map(|view| view.id.clone());
+                        let enabled = item.enabled;
+                        let name = item
+                            .manifest
+                            .display_name
+                            .clone()
+                            .unwrap_or_else(|| id.clone());
+                        let logo =
+                            item.manifest
+                                .icon
+                                .clone()
+                                .map(|icon| ExtensionLogo::Installed {
+                                    root: item.path.clone(),
+                                    icon,
+                                    version: item.manifest.version.clone(),
+                                });
+                        div()
+                            .flex()
+                            .flex_col()
+                            .p_2()
+                            .gap_1()
+                            .border_b_1()
+                            .border_color(theme.border)
+                            .child(extension_heading(
+                                name,
+                                format!("{} · {}", id, item.manifest.version),
+                                logo,
+                                theme,
+                            ))
+                            .when_some(panel, |card, panel| {
+                                card.child(
+                                    button(
+                                        format!("open-panel:{id}"),
+                                        "Open panel",
+                                        theme,
+                                        cx,
+                                        move |this, _, cx| {
+                                            this.show_extension_view(panel.clone(), cx)
+                                        },
+                                    )
+                                    .h(px(40.))
+                                    .text_color(theme.accent),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap_1()
+                                    .child(
+                                        button(
+                                            format!("toggle:{toggle}"),
+                                            if enabled { "Disable" } else { "Enable" },
+                                            theme,
+                                            cx,
+                                            move |this, window, cx| {
+                                                this.manage_extension(
+                                                    ExtensionOperation::Toggle(
+                                                        toggle.clone(),
+                                                        !enabled,
+                                                    ),
+                                                    window,
+                                                    cx,
+                                                );
+                                            },
+                                        )
+                                        .h(px(30.))
+                                        .text_size(px(11.)),
+                                    )
+                                    .child(
+                                        button(
+                                            format!("update:{update}"),
+                                            "Update",
+                                            theme,
+                                            cx,
+                                            move |this, window, cx| {
+                                                this.execute(
+                                                    CommandAction::Install(update.clone()),
+                                                    window,
+                                                    cx,
+                                                );
+                                            },
+                                        )
+                                        .h(px(30.))
+                                        .text_size(px(11.)),
+                                    )
+                                    .child(
+                                        button(
+                                            format!("remove:{id}"),
+                                            "Remove",
+                                            theme,
+                                            cx,
+                                            move |this, window, cx| {
+                                                this.manage_extension(
+                                                    ExtensionOperation::Remove(id.clone()),
+                                                    window,
+                                                    cx,
+                                                );
+                                            },
+                                        )
+                                        .h(px(30.))
+                                        .text_size(px(11.)),
+                                    ),
+                            )
+                    })),
+            )
     }
 
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -579,7 +908,27 @@ impl Workbench {
                 )
             })
             .when(self.side == Side::Extensions, |row| {
-                row.child(action("sidebar-vsix", "VSIX", "vsix", theme, cx).text_size(px(11.)))
+                row.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(action("sidebar-vsix", "VSIX", "vsix", theme, cx).text_size(px(11.)))
+                        .child(
+                            action(
+                                "sidebar-move",
+                                if self.sidebar_right {
+                                    "Move left"
+                                } else {
+                                    "Move right"
+                                },
+                                "sidebar_position",
+                                theme,
+                                cx,
+                            )
+                            .text_size(px(11.)),
+                        ),
+                )
             });
         let content = match self.side {
             Side::Files => {
@@ -725,123 +1074,7 @@ impl Workbench {
                         ),
                 )
                 .into_any_element(),
-            Side::Extensions => div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_h_0()
-                .p_2()
-                .gap_2()
-                .child(
-                    action("registry", "Install from Open VSX…", "install", theme, cx)
-                        .bg(theme.raised)
-                        .text_color(theme.accent),
-                )
-                .when(self.installed.is_empty(), |row| {
-                    row.child(
-                        div()
-                            .text_color(theme.muted)
-                            .text_size(px(12.))
-                            .px_1()
-                            .child("No installed extensions"),
-                    )
-                })
-                .child(
-                    div()
-                        .id("extension-scroll")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .children(self.installed.iter().map(|item| {
-                            let id = item.manifest.id();
-                            let toggle = id.clone();
-                            let update = id.clone();
-                            let enabled = item.enabled;
-                            div()
-                                .flex()
-                                .flex_col()
-                                .p_2()
-                                .gap_1()
-                                .border_b_1()
-                                .border_color(theme.border)
-                                .child(
-                                    div().truncate().font_weight(FontWeight::SEMIBOLD).child(
-                                        item.manifest
-                                            .display_name
-                                            .clone()
-                                            .unwrap_or_else(|| id.clone()),
-                                    ),
-                                )
-                                .child(
-                                    div()
-                                        .truncate()
-                                        .text_size(px(11.))
-                                        .text_color(theme.muted)
-                                        .child(format!("{} · {}", id, item.manifest.version)),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_wrap()
-                                        .gap_1()
-                                        .child(
-                                            button(
-                                                format!("toggle:{toggle}"),
-                                                if enabled { "Disable" } else { "Enable" },
-                                                theme,
-                                                cx,
-                                                move |this, window, cx| {
-                                                    this.manage_extension(
-                                                        ExtensionOperation::Toggle(
-                                                            toggle.clone(),
-                                                            !enabled,
-                                                        ),
-                                                        window,
-                                                        cx,
-                                                    );
-                                                },
-                                            )
-                                            .h(px(30.))
-                                            .text_size(px(11.)),
-                                        )
-                                        .child(
-                                            button(
-                                                format!("update:{update}"),
-                                                "Update",
-                                                theme,
-                                                cx,
-                                                move |this, window, cx| {
-                                                    this.execute(
-                                                        CommandAction::Install(update.clone()),
-                                                        window,
-                                                        cx,
-                                                    );
-                                                },
-                                            )
-                                            .h(px(30.))
-                                            .text_size(px(11.)),
-                                        )
-                                        .child(
-                                            button(
-                                                format!("remove:{id}"),
-                                                "Remove",
-                                                theme,
-                                                cx,
-                                                move |this, window, cx| {
-                                                    this.manage_extension(
-                                                        ExtensionOperation::Remove(id.clone()),
-                                                        window,
-                                                        cx,
-                                                    );
-                                                },
-                                            )
-                                            .h(px(30.))
-                                            .text_size(px(11.)),
-                                        ),
-                                )
-                        })),
-                )
-                .into_any_element(),
+            Side::Extensions => self.extensions_panel(theme, cx).into_any_element(),
             Side::Views => self.views(cx).into_any_element(),
             Side::Hidden => div().into_any_element(),
         };
@@ -922,24 +1155,24 @@ impl Workbench {
 
     fn views(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.colors();
-        let current = self
+        let mut views = self
             .extension_views
             .iter()
-            .find(|view| Some(&view.id) == self.current_view.as_ref());
-        let key = current
-            .and_then(|view| view.key.clone())
-            .unwrap_or_default();
-        let rows = current.map_or(0, |view| view.rows.len());
+            .filter(|view| self.context_matches(&view.condition))
+            .peekable();
         div()
-            .h_full()
+            .id("extension-view-list")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap_1()
             .p_2()
-            .when(self.extension_views.is_empty(), |row| {
+            .when(views.peek().is_none(), |row| {
                 row.child(div().text_color(theme.muted).child("No extension views"))
             })
-            .children(self.extension_views.iter().map(|view| {
+            .children(views.map(|view| {
                 let id = view.id.clone();
                 let selected = Some(&id) == self.current_view.as_ref();
                 button(
@@ -947,12 +1180,111 @@ impl Workbench {
                     view.title.clone(),
                     theme,
                     cx,
-                    move |this, _, cx| this.show_tree(id.clone(), cx),
+                    move |this, _, cx| this.show_extension_view(id.clone(), cx),
                 )
                 .when(selected, |button| {
                     button.bg(theme.raised).text_color(theme.accent)
                 })
             }))
+    }
+
+    fn extension_dock(&self, width: f32, cx: &mut Context<Self>) -> Option<Div> {
+        let theme = self.colors();
+        let view = self
+            .extension_views
+            .iter()
+            .find(|view| Some(&view.id) == self.current_view.as_ref())?;
+        let content = if view.webview {
+            self.webview_dock_body(view, theme)
+        } else {
+            self.tree_dock_body(view, cx)
+        };
+        Some(
+            div()
+                .w(px(width))
+                .h_full()
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .rounded(px(self.settings.corner_radius + 2.))
+                .overflow_hidden()
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.surface)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .h(px(45.))
+                        .flex_shrink_0()
+                        .pl_3()
+                        .pr_1()
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(view.title.clone()),
+                        )
+                        .child(
+                            button("close-extension-view", "Close", theme, cx, |this, _, cx| {
+                                this.close_extension_view(cx);
+                            })
+                            .h(px(40.)),
+                        ),
+                )
+                .child(content),
+        )
+    }
+
+    fn webview_dock_body(&self, view: &super::ExtensionView, theme: Theme) -> Div {
+        let body = div().flex_1().min_h_0();
+        #[cfg(feature = "webviews")]
+        if let Some(panel) = view
+            .key
+            .as_ref()
+            .and_then(|key| self.docked_webviews.get(key))
+            && self.prompt.is_none()
+            && self.context_menu.is_none()
+        {
+            let placement = panel.bounds.clone();
+            return body.child(
+                gpui::canvas(
+                    move |bounds, _, _| {
+                        placement.set(Some(bounds));
+                    },
+                    |_, _, _, _| {},
+                )
+                .size_full(),
+            );
+        }
+        if view.key.is_some() {
+            return body;
+        }
+        body.p_3()
+            .text_color(theme.muted)
+            .child(if view.message.is_empty() {
+                "Opening extension…".to_owned()
+            } else {
+                view.message.clone()
+            })
+    }
+
+    fn tree_dock_body(&self, view: &super::ExtensionView, cx: &mut Context<Self>) -> Div {
+        let theme = self.colors();
+        let key = view.key.clone().unwrap_or_default();
+        let rows = view.rows.len();
+        let current = Some(view);
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_2()
             .when_some(
                 current.filter(|view| !view.message.is_empty()),
                 |row, view| row.child(div().text_color(theme.muted).child(view.message.clone())),
@@ -1746,13 +2078,24 @@ impl Render for Workbench {
             } else {
                 sidebar_width + WORKBENCH_GAP
             };
-            let width = viewport_width - RAIL_WIDTH - WORKBENCH_GAP - 18. - side;
+            let dock = if self.current_view.is_some() {
+                (viewport_width * 0.42).min(370.) + WORKBENCH_GAP
+            } else {
+                0.
+            };
+            let width = viewport_width - RAIL_WIDTH - WORKBENCH_GAP - 18. - side - dock;
             let columns = (width / 7.3).floor().clamp(12., 320.) as u16;
             if self.screen.screen().size() != (10, columns) && terminal.resize(10, columns).is_ok()
             {
                 self.screen.screen_mut().set_size(10, columns);
             }
         }
+        #[cfg(feature = "webviews")]
+        for panel in self.docked_webviews.values() {
+            panel.bounds.set(None);
+        }
+        let dock_width = (viewport_width * 0.42).min(370.);
+        let extension_dock = self.extension_dock(dock_width, cx);
         let editor = if self.active_tab().is_some() {
             div()
                 .size_full()
@@ -1892,7 +2235,8 @@ impl Render for Workbench {
                                 )
                                 .children(panel),
                         )
-                        .children(right_sidebar),
+                        .children(right_sidebar)
+                        .children(extension_dock),
                 ),
             )
             .child(self.status(cx))
@@ -2021,7 +2365,40 @@ fn rail_button(
                 .border_color(theme.accent.opacity(0.26))
         })
         .child(icon(glyph, 19., color))
-        .child(title)
+        .child(div().whitespace_nowrap().child(title))
+}
+
+fn extension_heading(
+    name: String,
+    subtitle: String,
+    logo: Option<ExtensionLogo>,
+    theme: Theme,
+) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(extension_logo(logo, theme.muted))
+        .child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .line_clamp(2)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(name),
+                )
+                .child(
+                    div()
+                        .line_clamp(2)
+                        .text_size(px(11.))
+                        .text_color(theme.muted)
+                        .child(subtitle),
+                ),
+        )
 }
 
 fn control(

@@ -1,5 +1,16 @@
-use gpui::{AssetSource, Hsla, SharedString, Styled, Svg, px, svg};
-use std::borrow::Cow;
+use gpui::ParentElement;
+use gpui::{
+    AnyElement, App, Asset, AssetSource, Hsla, ImageCacheError, IntoElement, ObjectFit,
+    RenderImage, SharedString, Styled, StyledImage, Svg, div, img, px, svg,
+};
+use std::{
+    borrow::Cow,
+    fs::File,
+    io::{Cursor, Read},
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
 
 macro_rules! outline {
     ($($path:literal),+ $(,)?) => {
@@ -95,4 +106,125 @@ pub(super) fn icon(path: &'static str, size: f32, color: Hsla) -> Svg {
         .size(px(size))
         .flex_shrink_0()
         .text_color(color)
+}
+
+#[derive(Clone, Hash)]
+pub(super) enum ExtensionLogo {
+    Registry(String),
+    Installed {
+        root: PathBuf,
+        icon: PathBuf,
+        version: String,
+    },
+}
+
+pub(super) fn extension_logo(logo: Option<ExtensionLogo>, tint: Hsla) -> AnyElement {
+    let placeholder = move || {
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(icon("package.svg", 20., tint))
+            .into_any_element()
+    };
+    let Some(logo) = logo else {
+        return div()
+            .size(px(34.))
+            .flex_shrink_0()
+            .child(placeholder())
+            .into_any_element();
+    };
+    img(move |window: &mut gpui::Window, cx: &mut App| {
+        window.use_asset::<ExtensionLogoAsset>(&logo, cx)
+    })
+    .size(px(34.))
+    .flex_shrink_0()
+    .object_fit(ObjectFit::Contain)
+    .with_loading(placeholder)
+    .with_fallback(placeholder)
+    .into_any_element()
+}
+
+struct ExtensionLogoAsset;
+
+impl Asset for ExtensionLogoAsset {
+    type Source = ExtensionLogo;
+    type Output = Result<Arc<RenderImage>, ImageCacheError>;
+
+    fn load(
+        source: ExtensionLogo,
+        _: &mut App,
+    ) -> impl Future<Output = Self::Output> + Send + 'static {
+        async move { Ok(load_extension_logo(source)?) }
+    }
+}
+
+fn load_extension_logo(source: ExtensionLogo) -> anyhow::Result<Arc<RenderImage>> {
+    const MAX_ICON_BYTES: usize = 512 * 1024;
+    let mut bytes = Vec::new();
+    match source {
+        ExtensionLogo::Registry(url) => {
+            let url = url::Url::parse(&url)?;
+            anyhow::ensure!(
+                url.scheme() == "https"
+                    && url.host_str() == Some("open-vsx.org")
+                    && url.port().is_none()
+                    && url.path().starts_with("/api/"),
+                "Invalid Open VSX icon URL"
+            );
+            let agent: ureq::Agent = ureq::Agent::config_builder()
+                .https_only(true)
+                .timeout_connect(Some(Duration::from_secs(8)))
+                .timeout_global(Some(Duration::from_secs(12)))
+                .build()
+                .into();
+            agent
+                .get(url.as_str())
+                .call()?
+                .body_mut()
+                .with_config()
+                .limit(MAX_ICON_BYTES as u64)
+                .reader()
+                .read_to_end(&mut bytes)?;
+        }
+        ExtensionLogo::Installed { root, icon, .. } => {
+            let root = root.canonicalize()?;
+            let path = root.join(icon).canonicalize()?;
+            anyhow::ensure!(
+                path.starts_with(&root) && path.is_file(),
+                "Invalid extension icon"
+            );
+            File::open(path)?
+                .take(MAX_ICON_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)?;
+            anyhow::ensure!(
+                bytes.len() <= MAX_ICON_BYTES,
+                "The extension icon is too large"
+            );
+        }
+    }
+    let mut reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
+    anyhow::ensure!(
+        matches!(
+            reader.format(),
+            Some(
+                image::ImageFormat::Png
+                    | image::ImageFormat::Jpeg
+                    | image::ImageFormat::Gif
+                    | image::ImageFormat::WebP
+            )
+        ),
+        "Unsupported extension icon"
+    );
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(1024);
+    limits.max_image_height = Some(1024);
+    limits.max_alloc = Some(16 * 1024 * 1024);
+    reader.limits(limits);
+    let mut pixels = reader.decode()?.thumbnail(68, 68).into_rgba8();
+    for pixel in pixels.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+    Ok(Arc::new(RenderImage::new([image::Frame::new(pixels)])))
 }

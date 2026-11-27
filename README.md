@@ -67,15 +67,17 @@ The debug panel exposes continue, step over, step in, step out and disconnect. I
 
 ## Extensions
 
-Use the Extensions sidebar or the CLI to install, update, disable and remove packages. Open VSX accepts an optional version after `@`.
+Open the **Extensions** sidebar to browse popular packages or search **Open VSX**, then choose **Install**. Use the **Installed** tab to update, disable or remove packages. The **VSIX** button installs a local package. **Open panel** in Installed or a selection in Views opens a compatible extension view on the right of the editor. This requires a build with WebViews enabled and an X11 session on Linux for extensions that use HTML panels. **Move right** and **Move left** change the sidebar position and remember it for the next launch.
+
+Use `VSCHARM` for command-line operations on Linux and macOS. On Windows, launch the editor with `VSCHARM.exe` and use `VSCHARM-cli.exe` from a terminal for extension commands. To build the Windows command-line tool, run `cargo build --locked --no-default-features --features windows-cli --bin VSCHARM-cli`. Open VSX accepts an optional version after `@`.
 
 ```sh
-vela --install-extension Tyriar.sort-lines@1.12.0
-vela --install-extension ./example.vsix
-vela --list-extensions
-vela --disable-extension tyriar.sort-lines
-vela --enable-extension tyriar.sort-lines
-vela --remove-extension tyriar.sort-lines
+VSCHARM --install-extension Tyriar.sort-lines@1.12.0
+VSCHARM --install-extension ./example.vsix
+VSCHARM --list-extensions
+VSCHARM --disable-extension tyriar.sort-lines
+VSCHARM --enable-extension tyriar.sort-lines
+VSCHARM --remove-extension tyriar.sort-lines
 ```
 
 The extension host starts when an enabled extension needs Node or supplies a grammar. Extensions run with the user's operating-system permissions. They can use Node's filesystem, network and process APIs. The process boundary isolates host exits from the editor. WebView documents run in a separate system WebView, with asset access restricted to the panel's local roots. See the [API compatibility matrix](docs/compatibility.md).
@@ -85,9 +87,9 @@ The extension host starts when an enabled extension needs Node or supplies a gra
 ```sh
 cargo test --locked --no-default-features
 cargo test --locked --no-default-features --test behavior -- --ignored
-xvfb-run -s '-screen 0 1500x980x24' python3 tests/desktop_linux.py target/debug/vela
+xvfb-run -s '-screen 0 1500x980x24' python3 tests/desktop_linux.py target/debug/VSCHARM
 xvfb-run python3 tests/webview_linux.py target/debug/vela-webview
-xvfb-run -s '-screen 0 1500x980x24' python3 tests/measure_linux.py target/debug/vela
+xvfb-run -s '-screen 0 1500x980x24' python3 tests/measure_linux.py target/debug/VSCHARM
 ```
 
 The ignored Rust tests and desktop script download pinned Open VSX packages. The desktop script additionally requires `xdotool`. Architecture, measurements and limitations are documented in [engineering notes](docs/engineering.md). Bundled component licenses and origins are listed in [third-party notices](docs/third-party.md).

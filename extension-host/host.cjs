@@ -55,6 +55,7 @@ const commandContributions = new Map();
 const providers = new Set();
 const trees = new Map();
 const webviews = new Map();
+const webviewProviders = new Map();
 const prompts = new Map();
 const documents = new Map();
 const diagnostics = new Map();
@@ -66,7 +67,7 @@ const events = Object.fromEntries(['open', 'close', 'change', 'save', 'active', 
   .map(event => [event, new EventEmitter()]));
 
 const host = {
-  bridge, commands, commandContributions, extensions, providers, trees, webviews, prompts, documents, diagnostics,
+  bridge, commands, commandContributions, extensions, providers, trees, webviews, webviewProviders, prompts, documents, diagnostics,
   folder, defaults, overrides, events, counter: 0, active: undefined,
   configuration: () => ({ ...defaults, ...overrides }),
   async updateConfiguration(key, value) {
@@ -344,6 +345,19 @@ async function handle(method, params) {
     case 'command.execute': return host.execute(params.id, params.args);
     case 'language.provide': return provide(params);
     case 'prompt.event': prompts.get(params.key)?.(params.event, params.value); return;
+    case 'view.open': {
+      await activateEvent('onView:' + params.id);
+      const provider = webviewProviders.get(params.id);
+      try {
+        if (!provider) throw new Error('View provider unavailable');
+        await provider.open();
+      } catch (error) {
+        emit('view.unavailable', { id: params.id });
+        console.error(error);
+      }
+      return;
+    }
+    case 'view.visible': webviewProviders.get(params.id)?.setVisible(params.visible); return;
     case 'webview.received': webviews.get(params.key)?.received.fire(params.message); return;
     case 'webview.closed': webviews.get(params.key)?.close(); return;
     case 'tree.activate': await activateEvent('onView:' + params.id); return true;

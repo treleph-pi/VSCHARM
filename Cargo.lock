@@ -7241,14 +7241,18 @@ dependencies = [
 
 [[package]]
 name = "vela-editor"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "async-channel 2.5.0",
  "directories",
+ "gdkx11",
  "gpui",
+ "gtk",
+ "image",
  "mime_guess",
  "portable-pty",
+ "raw-window-handle",
  "regex",
  "ropey",
  "serde",
@@ -7267,7 +7271,9 @@ dependencies = [
  "ureq",
  "url",
  "vt100",
+ "windows-sys 0.61.2",
  "wry",
+ "x11rb",
  "zip",
 ]
 

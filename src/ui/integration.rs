@@ -1,6 +1,6 @@
 use super::{
     Choice, CommandAction, ExtensionRequest, ExtensionView, LanguageRequest, LanguageServer,
-    MAX_SYNC_BYTES, Panel, PromptMode, Tab, Workbench,
+    MAX_SYNC_BYTES, Panel, PromptMode, Side, Tab, Workbench,
     view::{IconTheme, Theme},
 };
 use anyhow::{Context as _, Result, anyhow, ensure};
@@ -15,7 +15,7 @@ use std::{
 use url::Url;
 use vela_editor::{
     editor::{Document, Selection},
-    extensions::{Host, HostEvent},
+    extensions::{Host, HostEvent, search_catalog},
     services::{
         git,
         protocol::{Client, Event},
@@ -242,6 +242,9 @@ impl Workbench {
                     if let Some(id) = view["id"].as_str() {
                         self.extension_views.push(ExtensionView {
                             id: id.to_owned(),
+                            owner: Some(item.manifest.id()),
+                            condition: view["when"].as_str().unwrap_or_default().to_owned(),
+                            webview: view["type"] == "webview",
                             key: None,
                             title: view["name"].as_str().unwrap_or(id).to_owned(),
                             message: String::new(),
@@ -251,6 +254,63 @@ impl Workbench {
                 }
             }
         }
+    }
+
+    pub(super) fn open_extensions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.side = Side::Extensions;
+        if self.catalog.generation == 0 {
+            self.load_catalog(Some(String::new()), window, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn load_catalog(
+        &mut self,
+        new_query: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(query) = new_query {
+            self.catalog.query = query;
+            self.catalog.entries.clear();
+            self.catalog.next_offset = Some(0);
+            self.catalog
+                .scroll
+                .set_offset(gpui::point(gpui::px(0.), gpui::px(0.)));
+        } else if self.catalog.loading {
+            return;
+        }
+        let Some(offset) = self.catalog.next_offset else {
+            return;
+        };
+        self.catalog.loading = true;
+        self.catalog.failed = false;
+        self.catalog.generation += 1;
+        let generation = self.catalog.generation;
+        let query = self.catalog.query.clone();
+        let worker = cx
+            .background_executor()
+            .spawn(async move { search_catalog(&query, offset) });
+        cx.spawn_in(window, async move |entity, cx| {
+            let result = worker.await;
+            let _ = entity.update_in(cx, |this, _, cx| {
+                let catalog = &mut this.catalog;
+                if catalog.generation != generation {
+                    return;
+                }
+                catalog.loading = false;
+                match result {
+                    Ok(page) => {
+                        catalog.next_offset = page.next_offset(offset);
+                        catalog.entries.extend(page.extensions);
+                    }
+                    Err(_) => catalog.failed = true,
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     pub(super) fn manage_extension(
@@ -306,6 +366,11 @@ impl Workbench {
     pub(super) fn start_host(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.host.take();
         self.webviews.clear();
+        #[cfg(feature = "webviews")]
+        {
+            self.docked_task = None;
+            self.docked_webviews.clear();
+        }
         self.host_generation += 1;
         self.host_versions.clear();
         self.host_metrics = None;
@@ -456,7 +521,8 @@ impl Workbench {
     fn host_event(&mut self, event: Value, window: &mut Window, cx: &mut Context<Self>) {
         let p = &event["params"];
         let key = p["key"].as_str().unwrap_or_default();
-        match event["method"].as_str().unwrap_or_default() {
+        let method = event["method"].as_str().unwrap_or_default();
+        match method {
             "ready" => {
                 let ids: Vec<_> = self.tabs.iter().map(|tab| tab.id).collect();
                 for id in ids {
@@ -505,7 +571,18 @@ impl Workbench {
                 }
             }
             "notice" | "host.error" | "extension.error" => {
-                self.status = p["message"].as_str().unwrap_or_default().to_owned();
+                self.status =
+                    if let Some(id) = p["id"].as_str().filter(|_| method == "extension.error") {
+                        let name = self
+                            .installed
+                            .iter()
+                            .find(|item| item.manifest.id() == id)
+                            .and_then(|item| item.manifest.display_name.as_deref())
+                            .unwrap_or(id);
+                        format!("Couldn’t start the {name} extension")
+                    } else {
+                        p["message"].as_str().unwrap_or_default().to_owned()
+                    };
                 if let Some(stack) = p["stack"].as_str() {
                     self.output
                         .entry("Extension Host".to_owned())
@@ -686,6 +763,9 @@ impl Workbench {
                 } else {
                     self.extension_views.push(ExtensionView {
                         id: id.to_owned(),
+                        owner: None,
+                        condition: String::new(),
+                        webview: false,
                         key: Some(key.to_owned()),
                         title: id.to_owned(),
                         message: String::new(),
@@ -732,18 +812,61 @@ impl Workbench {
                     view.rows.clear();
                 }
             }
+            "view.show" => {
+                if let Some(id) = p["id"].as_str()
+                    && self.current_view.as_deref() != Some(id)
+                {
+                    self.show_extension_view(id.to_owned(), cx);
+                }
+            }
+            "view.title" | "view.unavailable" => {
+                if let Some(view) = self
+                    .extension_views
+                    .iter_mut()
+                    .find(|view| p["id"].as_str() == Some(view.id.as_str()))
+                {
+                    if method == "view.title" {
+                        if let Some(title) = p["title"].as_str() {
+                            view.title = title.to_owned();
+                        }
+                    } else {
+                        view.message = "Couldn’t open this extension panel.".to_owned();
+                    }
+                }
+            }
             "webview.open" => {
-                self.open_webview(key.to_owned(), p.clone(), event["id"].clone(), window, cx)
+                if let Some(id) = p["viewId"].as_str() {
+                    self.open_docked_webview(id, key, p.clone(), event["id"].clone(), window, cx);
+                } else {
+                    self.open_webview(key.to_owned(), p.clone(), event["id"].clone(), window, cx);
+                }
             }
             "webview.update" => {
                 if let Some(panel) = self.webviews.get_mut(key) {
                     panel.send(p.clone());
+                }
+                #[cfg(feature = "webviews")]
+                if p["method"] == "dispose" {
+                    self.docked_webviews.remove(key);
+                    for view in &mut self.extension_views {
+                        if view.key.as_deref() == Some(key) {
+                            view.key = None;
+                        }
+                    }
+                } else if let Some(panel) = self.docked_webviews.get_mut(key) {
+                    panel.update(p);
                 }
             }
             "webview.message" => {
                 let sent = self.webviews.get_mut(key).is_some_and(|panel| {
                     panel.send(json!({"method": "message", "message": p["message"]}))
                 });
+                #[cfg(feature = "webviews")]
+                let sent = sent
+                    || self
+                        .docked_webviews
+                        .get_mut(key)
+                        .is_some_and(|panel| panel.send(p["message"].clone()));
                 self.host_response(&event["id"], json!(sent), None);
             }
             "output.append" => {
@@ -871,25 +994,39 @@ impl Workbench {
         cx.notify();
     }
 
-    pub(super) fn show_tree(&mut self, id: String, cx: &mut Context<Self>) {
-        if let Some(old) = self
-            .extension_views
-            .iter()
-            .find(|view| Some(&view.id) == self.current_view.as_ref())
-            && let Some(key) = old.key.as_deref()
+    pub(super) fn close_extension_view(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.current_view.take()
+            && let Some(view) = self.extension_views.iter().find(|view| view.id == id)
         {
-            self.host_send(
-                "tree.interact",
-                json!({"key": key, "action": "visible", "visible": false}),
-            );
+            if view.webview {
+                self.host_send("view.visible", json!({"id": id, "visible": false}));
+            } else if let Some(key) = view.key.as_deref() {
+                self.host_send(
+                    "tree.interact",
+                    json!({"key": key, "action": "visible", "visible": false}),
+                );
+            }
         }
+        cx.notify();
+    }
+
+    pub(super) fn show_extension_view(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.current_view.as_deref() == Some(id.as_str()) {
+            return;
+        }
+        self.close_extension_view(cx);
+        let Some(view) = self.extension_views.iter_mut().find(|view| view.id == id) else {
+            return;
+        };
         self.current_view = Some(id.clone());
-        if let Some(key) = self
-            .extension_views
-            .iter()
-            .find(|view| view.id == id)
-            .and_then(|view| view.key.clone())
-        {
+        if view.webview {
+            view.message.clear();
+            if !self.host_send("view.open", json!({"id": id}))
+                && let Some(view) = self.extension_views.iter_mut().find(|view| view.id == id)
+            {
+                view.message = "Couldn’t start this extension.".to_owned();
+            }
+        } else if let Some(key) = view.key.clone() {
             self.host_send(
                 "tree.interact",
                 json!({"key": key, "action": "visible", "visible": true}),
@@ -2092,6 +2229,123 @@ impl WebviewPanel {
 }
 
 impl Workbench {
+    fn open_docked_webview(
+        &mut self,
+        id: &str,
+        key: &str,
+        config: Value,
+        request: Value,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        #[cfg(feature = "webviews")]
+        let result = self.start_docked_webview(id, key, config, window, cx);
+        #[cfg(not(feature = "webviews"))]
+        let result = {
+            let _ = (key, config, window, cx);
+            Err(anyhow!("This build can’t open this extension panel."))
+        };
+        match result {
+            Ok(()) => self.host_response(&request, json!(true), None),
+            Err(error) => {
+                if let Some(view) = self.extension_views.iter_mut().find(|view| view.id == id) {
+                    view.message = "Couldn’t open this extension panel.".to_owned();
+                }
+                self.output
+                    .entry("Extensions".to_owned())
+                    .or_default()
+                    .push_str(&format!("{id}: {error:#}\n"));
+                self.host_response(
+                    &request,
+                    Value::Null,
+                    Some("Couldn’t open the extension panel".to_owned()),
+                );
+            }
+        }
+    }
+
+    #[cfg(feature = "webviews")]
+    fn start_docked_webview(
+        &mut self,
+        id: &str,
+        key: &str,
+        config: Value,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        ensure!(
+            self.docked_webviews.len() < 16 && !self.docked_webviews.contains_key(key),
+            "Too many open panels or duplicate panel"
+        );
+        let view = self
+            .extension_views
+            .iter_mut()
+            .find(|view| view.id == id && view.webview)
+            .ok_or_else(|| anyhow!("Unknown extension panel"))?;
+        let (sender, events) = async_channel::bounded(128);
+        let panel = super::extension_webview::DockedWebview::new(config, window, sender)?;
+        view.key = Some(key.to_owned());
+        view.message.clear();
+        self.docked_webviews.insert(key.to_owned(), panel);
+        if self.docked_task.is_none() {
+            let clock = cx.background_executor().clone();
+            self.docked_task = Some(cx.spawn_in(window, async move |entity, cx| {
+                loop {
+                    clock.timer(Duration::from_millis(16)).await;
+                    #[cfg(target_os = "linux")]
+                    for _ in 0..16 {
+                        if !gtk::events_pending() {
+                            break;
+                        }
+                        gtk::main_iteration_do(false);
+                    }
+                    if entity
+                        .update_in(cx, |this, _, _| {
+                            for panel in this.docked_webviews.values_mut() {
+                                panel.position();
+                            }
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }));
+        }
+        let key = key.to_owned();
+        let generation = self.host_generation;
+        cx.spawn_in(window, async move |entity, cx| {
+            while let Ok(value) = events.recv().await {
+                let active = entity
+                    .update_in(cx, |this, _, _| {
+                        if generation != this.host_generation {
+                            return false;
+                        }
+                        let Some(panel) = this.docked_webviews.get_mut(&key) else {
+                            return false;
+                        };
+                        match value["method"].as_str() {
+                            Some("page.loaded") => panel.ready(),
+                            Some("message") => {
+                                this.host_send(
+                                    "webview.received",
+                                    json!({"key": key, "message": value["message"]}),
+                                );
+                            }
+                            _ => {}
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                if !active {
+                    break;
+                }
+            }
+        })
+        .detach();
+        Ok(())
+    }
+
     fn open_webview(
         &mut self,
         key: String,

@@ -33,4 +33,4 @@ jobs:
         run: xvfb-run -a python3 tests/webview_linux.py target/debug/vela-webview
       - name: Fresh-process startup
         if: runner.os == 'Linux'
-        run: xvfb-run -a -s '-screen 0 1500x980x24' python3 tests/measure_linux.py target/debug/vela --samples 2
+        run: xvfb-run -a -s '-screen 0 1500x980x24' python3 tests/measure_linux.py target/debug/VSCHARM --samples 2

@@ -80,6 +80,7 @@ pub struct Session {
     pub documents: Vec<SavedDocument>,
     pub active: usize,
     pub light: bool,
+    pub sidebar_right: bool,
     pub split: Option<usize>,
     pub color_theme: Option<PathBuf>,
     pub icon_theme: Option<PathBuf>,

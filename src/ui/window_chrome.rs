@@ -6,7 +6,8 @@ use gpui::{
 use vela_editor::APP_NAME;
 
 const TITLE_HEIGHT: f32 = 36.;
-pub(super) const HEADER_HEIGHT: f32 = TITLE_HEIGHT + 52.;
+pub(crate) const NATIVE_TITLEBAR: bool = cfg!(any(target_os = "windows", target_os = "macos"));
+pub(super) const HEADER_HEIGHT: f32 = 52. + if NATIVE_TITLEBAR { 0. } else { TITLE_HEIGHT };
 
 pub(super) fn titlebar(
     window: &Window,
@@ -26,10 +27,23 @@ pub(super) fn titlebar(
         .border_color(theme.border.opacity(0.65))
         .child(
             div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .text_size(px(12.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(mark)
+                .child(APP_NAME),
+        )
+        .child(
+            div()
                 .id("window-drag")
                 .absolute()
                 .inset_0()
                 .left(px(92.))
+                .occlude()
                 .window_control_area(WindowControlArea::Drag)
                 .when(
                     cfg!(any(target_os = "linux", target_os = "freebsd")),
@@ -43,18 +57,6 @@ pub(super) fn titlebar(
                         })
                     },
                 ),
-        )
-        .child(
-            div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .gap_2()
-                .text_size(px(12.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(mark)
-                .child(APP_NAME),
         )
         .when(!cfg!(target_os = "macos"), |bar| {
             let button = |id, label, glyph, color, enabled| {

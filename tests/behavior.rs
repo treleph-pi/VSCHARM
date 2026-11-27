@@ -9,11 +9,52 @@ use std::{
 };
 use vela_editor::{
     editor::{Document, Selection},
-    extensions::{Host, HostEvent, Store},
+    extensions::{CatalogPage, Host, HostEvent, Store, search_catalog},
     services::protocol::{read_message, write_message},
     syntax::Syntax,
     workspace::{self, SavedDocument, Session},
 };
+
+#[test]
+fn extension_catalog_paginates_by_requested_offset() {
+    let mut response = json!({
+        "offset": 0,
+        "totalSize": 4,
+        "extensions": [
+            {"namespace": "Publisher", "name": "first", "displayName": "First", "files": {"icon": "https://open-vsx.org/api/example/icon.png"}},
+            {"namespace": "Publisher", "name": "second"}
+        ]
+    });
+    let page: CatalogPage = serde_json::from_value(response.clone()).unwrap();
+    assert_eq!(page.next_offset(0), Some(2));
+    assert_eq!(page.next_offset(2), None);
+    assert_eq!(page.extensions[0].id(), "Publisher.first");
+    assert!(page.extensions[0].icon_url().is_some());
+    assert!(page.extensions[1].icon_url().is_none());
+    assert!(page.extensions[1].description.is_none());
+
+    response["extensions"] = json!([]);
+    let page: CatalogPage = serde_json::from_value(response).unwrap();
+    assert_eq!(page.next_offset(0), None);
+}
+
+#[test]
+#[ignore = "fetches the live Open VSX catalog"]
+fn open_vsx_catalog_browses_multiple_pages_and_finds_extensions_by_name() {
+    let first = search_catalog("", 0).unwrap();
+    let offset = first.next_offset(0).unwrap();
+    let second = search_catalog("", offset).unwrap();
+    assert!(!second.extensions.is_empty());
+    assert_ne!(first.extensions[0].id(), second.extensions[0].id());
+
+    let matching = search_catalog("sort lines", 0).unwrap();
+    assert!(
+        matching
+            .extensions
+            .iter()
+            .any(|entry| entry.id().eq_ignore_ascii_case("tyriar.sort-lines"))
+    );
+}
 
 #[test]
 fn multicursor_edits_round_trip_with_unicode_and_save_revision() {
@@ -80,11 +121,13 @@ fn file_and_session_round_trip_preserve_unsaved_documents() {
         active: 0,
         split: None,
         light: true,
+        sidebar_right: true,
         ..Default::default()
     };
     session.save(home.path()).unwrap();
     let restored = Session::read(home.path());
     assert!(restored.light);
+    assert!(restored.sidebar_right);
     assert_eq!(restored.documents[0].cursor, 4);
     assert_eq!(
         restored.documents[0].recovery.as_deref(),
@@ -195,6 +238,68 @@ impl RunningHost {
             "selections": [{"anchor": {"line": 0, "character": 0}, "active": {"line": 2, "character": 6}}]
         })).unwrap();
     }
+}
+
+#[test]
+fn extension_webview_resolves_on_open_and_receives_visibility_and_page_messages() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store(dir.path().join("extensions"));
+    let vsix = dir.path().join("dock.vsix");
+    package(
+        &vsix,
+        &json!({
+            "publisher": "sample", "name": "dock", "version": "1.0.0", "main": "./main.cjs",
+            "contributes": {"views": {"sample": [{"id": "sample.notes", "type": "webview", "name": "Notes"}]}}
+        }),
+        &[(
+            "extension/main.cjs",
+            r#"
+            const { window } = require('vscode');
+            exports.activate = context => {
+              context.subscriptions.push(window.registerWebviewViewProvider('sample.notes', {
+                resolveWebviewView(view) {
+                  view.webview.options = { enableScripts: true };
+                  view.onDidChangeVisibility(() => window.showInformationMessage('visible:' + view.visible));
+                  view.webview.onDidReceiveMessage(message => window.showInformationMessage(message));
+                  view.webview.html = '<h1>Notes</h1>';
+                },
+              }));
+            };
+            "#,
+        )],
+    );
+    store.install_vsix(&vsix).unwrap();
+    let app = RunningHost::start(&store, dir.path());
+    app.host
+        .send("view.open", json!({"id": "sample.notes"}))
+        .unwrap();
+    let open = app.event("webview.open");
+    assert_eq!(open["params"]["viewId"], "sample.notes");
+    assert_eq!(open["params"]["html"], "<h1>Notes</h1>");
+    assert_eq!(open["params"]["enableScripts"], true);
+    app.host
+        .respond(&open["id"], Value::Bool(true), None)
+        .unwrap();
+    app.host
+        .send(
+            "webview.received",
+            json!({
+                "key": open["params"]["key"], "message": "page reply"
+            }),
+        )
+        .unwrap();
+    assert_eq!(app.event("notice")["params"]["message"], "page reply");
+    app.host
+        .send(
+            "view.visible",
+            json!({"id": "sample.notes", "visible": false}),
+        )
+        .unwrap();
+    assert_eq!(app.event("notice")["params"]["message"], "visible:false");
+    app.host
+        .send("view.open", json!({"id": "sample.notes"}))
+        .unwrap();
+    assert_eq!(app.event("notice")["params"]["message"], "visible:true");
 }
 
 #[test]

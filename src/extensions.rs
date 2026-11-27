@@ -6,13 +6,13 @@ use std::{
     fs::{self, File},
     io::{self, BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
-    process::{Child, ChildStdin, Command, Stdio},
+    process::{Child, ChildStdin, Stdio},
 };
 use tempfile::{NamedTempFile, tempdir_in};
 
 const HOST: &str = include_str!("../extension-host/host.cjs");
 const API: &str = include_str!("../extension-host/vscode.cjs");
-const MAX_ARCHIVE: u64 = 256 * 1024 * 1024;
+const MAX_ARCHIVE: u64 = 512 * 1024 * 1024;
 const MAX_UNPACKED: u64 = 1024 * 1024 * 1024;
 
 #[derive(Clone, Debug, Deserialize)]
@@ -24,6 +24,7 @@ pub struct Manifest {
     pub display_name: Option<String>,
     pub description: Option<String>,
     pub main: Option<String>,
+    pub icon: Option<PathBuf>,
     #[serde(default)]
     pub extension_dependencies: Vec<String>,
     #[serde(default)]
@@ -45,6 +46,90 @@ pub struct Installed {
 
 #[derive(Clone)]
 pub struct Store(pub PathBuf);
+
+const CATALOG_PAGE_SIZE: usize = 20;
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogEntry {
+    pub namespace: String,
+    pub name: String,
+    pub display_name: Option<String>,
+    pub description: Option<String>,
+    #[serde(default)]
+    files: CatalogFiles,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct CatalogFiles {
+    icon: Option<String>,
+}
+
+impl CatalogEntry {
+    pub fn id(&self) -> String {
+        format!("{}.{}", self.namespace, self.name)
+    }
+
+    pub fn icon_url(&self) -> Option<&str> {
+        self.files.icon.as_deref()
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogPage {
+    pub extensions: Vec<CatalogEntry>,
+    total_size: usize,
+}
+
+impl CatalogPage {
+    pub fn next_offset(&self, offset: usize) -> Option<usize> {
+        let next = offset.saturating_add(self.extensions.len());
+        (!self.extensions.is_empty() && next < self.total_size).then_some(next)
+    }
+}
+
+pub fn search_catalog(query: &str, offset: usize) -> Result<CatalogPage> {
+    let mut endpoint = url::Url::parse("https://open-vsx.org/api/-/search")?;
+    let mut params = endpoint.query_pairs_mut();
+    params
+        .append_pair("size", &CATALOG_PAGE_SIZE.to_string())
+        .append_pair("offset", &offset.to_string());
+    if query.is_empty() {
+        params.append_pair("sortBy", "downloadCount");
+    } else {
+        params.append_pair("query", query);
+    }
+    drop(params);
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_secs(15)))
+        .timeout_connect(Some(std::time::Duration::from_secs(8)))
+        .build()
+        .into();
+    Ok(agent
+        .get(endpoint.as_str())
+        .call()?
+        .body_mut()
+        .with_config()
+        .limit(2 * 1024 * 1024)
+        .read_json()?)
+}
+
+fn registry_platform() -> Option<&'static str> {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("windows", "x86_64") => Some("win32-x64"),
+        ("windows", "x86") => Some("win32-ia32"),
+        ("windows", "aarch64") => Some("win32-arm64"),
+        ("macos", "x86_64") => Some("darwin-x64"),
+        ("macos", "aarch64") => Some("darwin-arm64"),
+        ("linux", "x86_64") if cfg!(target_env = "musl") => Some("alpine-x64"),
+        ("linux", "aarch64") if cfg!(target_env = "musl") => Some("alpine-arm64"),
+        ("linux", "x86_64") => Some("linux-x64"),
+        ("linux", "aarch64") => Some("linux-arm64"),
+        ("linux", "arm") => Some("linux-armhf"),
+        _ => None,
+    }
+}
 
 fn id_parts(id: &str) -> Result<(&str, &str)> {
     let (publisher, name) = id
@@ -109,7 +194,7 @@ impl Store {
         let file = File::open(archive)?;
         ensure!(
             file.metadata()?.len() <= MAX_ARCHIVE,
-            "VSIX exceeds 256 MiB"
+            "VSIX exceeds 512 MiB"
         );
         let mut archive = zip::ZipArchive::new(file)?;
         ensure!(archive.len() <= 25_000, "Too many files in VSIX");
@@ -218,21 +303,36 @@ impl Store {
             !chain.contains(&id.to_ascii_lowercase()),
             "Cyclic extension dependency involving {id}"
         );
-        let mut endpoint = url::Url::parse("https://open-vsx.org/api/")?;
-        endpoint
-            .path_segments_mut()
-            .map_err(|()| anyhow!("Invalid registry URL"))?
-            .pop_if_empty()
-            .extend([publisher, name, version.unwrap_or("latest")]);
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .timeout_global(Some(std::time::Duration::from_secs(45)))
+            .timeout_connect(Some(std::time::Duration::from_secs(8)))
             .build()
             .into();
-        let metadata: Value = agent
-            .get(endpoint.as_str())
-            .call()?
-            .body_mut()
-            .read_json()?;
+        let metadata = |platform| -> Result<Value> {
+            let mut endpoint = url::Url::parse("https://open-vsx.org/api/")?;
+            endpoint
+                .path_segments_mut()
+                .map_err(|()| anyhow!("Invalid registry URL"))?
+                .pop_if_empty()
+                .extend([publisher, name, platform, version.unwrap_or("latest")]);
+            Ok(agent
+                .get(endpoint.as_str())
+                .call()?
+                .body_mut()
+                .read_json()?)
+        };
+        let metadata = match registry_platform().map(metadata) {
+            Some(Ok(metadata)) => metadata,
+            Some(Err(error))
+                if !matches!(
+                    error.downcast_ref::<ureq::Error>(),
+                    Some(ureq::Error::StatusCode(404))
+                ) =>
+            {
+                return Err(error);
+            }
+            _ => metadata("universal")?,
+        };
         let download = metadata
             .pointer("/files/download")
             .and_then(Value::as_str)
@@ -250,7 +350,7 @@ impl Store {
                 &mut response.body_mut().as_reader().take(MAX_ARCHIVE + 1),
                 package.as_file_mut()
             )? <= MAX_ARCHIVE,
-            "VSIX exceeds 256 MiB"
+            "VSIX exceeds 512 MiB"
         );
         let mut zip = zip::ZipArchive::new(package.reopen()?)?;
         let identity: Manifest =
@@ -332,7 +432,7 @@ impl Host {
             scripts.path().join("onig.wasm"),
             include_bytes!("../third_party/vscode-oniguruma/onig.wasm"),
         )?;
-        let mut command = Command::new("node");
+        let mut command = crate::services::background_command("node");
         command.arg(scripts.path().join("host.cjs")).arg(&store.0);
         if let Some(folder) = folder {
             command.arg(folder);

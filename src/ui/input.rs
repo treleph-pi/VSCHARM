@@ -37,7 +37,7 @@ pub(super) const COMMANDS: &[(&str, &str, &str)] = &[
     ("git_unstage", "Unstage active file", ""),
     ("git_commit", "Commit staged changes…", ""),
     ("extensions", "Open extensions", ""),
-    ("install", "Install or update from Open VSX…", ""),
+    ("install", "Install or update by extension ID…", ""),
     ("vsix", "Install VSIX…", ""),
     ("restart_host", "Restart extension host", ""),
     ("views", "Open extension views", ""),
@@ -518,7 +518,10 @@ impl Workbench {
                         self.queue_session(window, cx);
                     }
                     "minimap" => self.minimap = !self.minimap,
-                    "sidebar_position" => self.sidebar_right = !self.sidebar_right,
+                    "sidebar_position" => {
+                        self.sidebar_right = !self.sidebar_right;
+                        self.queue_session(window, cx);
+                    }
                     "terminal" => self.toggle_terminal(window, cx),
                     "git" => {
                         self.side = Side::Git;
@@ -531,7 +534,7 @@ impl Workbench {
                     "git_commit" => {
                         self.prompt(PromptMode::Commit, "Git commit message", "", window, cx)
                     }
-                    "extensions" => self.side = Side::Extensions,
+                    "extensions" => self.open_extensions(window, cx),
                     "install" => self.prompt(
                         PromptMode::Extension,
                         "Install from Open VSX",
@@ -877,6 +880,9 @@ impl Workbench {
                 window,
                 cx,
             ),
+            PromptMode::CatalogSearch => {
+                self.load_catalog(Some(value.trim().to_owned()), window, cx)
+            }
             PromptMode::Extension => self.manage_extension(
                 super::integration::ExtensionOperation::Registry(value.trim().to_owned()),
                 window,

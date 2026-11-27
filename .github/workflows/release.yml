@@ -42,6 +42,19 @@ jobs:
           sudo apt-get install -y --no-install-recommends build-essential pkg-config libfontconfig1-dev libfreetype6-dev libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan1 mesa-vulkan-drivers libgtk-3-dev libwebkit2gtk-4.1-dev
       - name: Build editor and WebView companion
         run: cargo +1.93 build --release --locked --features webviews --bins
+      - name: Build and check Windows command-line companion
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cargo +1.93 build --release --locked --no-default-features --features windows-cli --bin VSCHARM-cli
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $helpText = & ./target/release/VSCHARM-cli.exe --help
+          if ($LASTEXITCODE -ne 0 -or ($helpText -join "`n") -notmatch 'VSCHARM-cli --list-extensions') { exit 1 }
+          $editor = [System.IO.File]::ReadAllBytes((Resolve-Path "target/release/VSCHARM.exe").Path)
+          $peOffset = [BitConverter]::ToInt32($editor, 0x3c)
+          if ([BitConverter]::ToUInt16($editor, $peOffset + 24 + 68) -ne 2) {
+            throw "VSCHARM.exe must use the Windows GUI subsystem"
+          }
       - name: Verify behavior
         run: cargo +1.93 test --release --locked --features webviews --test behavior
       - name: Package Linux or macOS binaries
@@ -53,7 +66,7 @@ jobs:
             README.md docs/third-party.md third_party/vscode-oniguruma/LICENSE.txt \
             third_party/vscode-oniguruma/NOTICES.txt third_party/vscode-textmate/LICENSE.md \
             third_party/xattr/LICENSE-APACHE third_party/xattr/LICENSE-MIT \
-            -C target/release vela vela-webview
+            -C target/release VSCHARM vela-webview
       - name: Package Windows binaries
         if: runner.os == 'Windows'
         shell: pwsh
@@ -63,7 +76,7 @@ jobs:
             'README.md', 'docs/third-party.md', 'third_party/vscode-oniguruma/LICENSE.txt',
             'third_party/vscode-oniguruma/NOTICES.txt', 'third_party/vscode-textmate/LICENSE.md',
             'third_party/xattr/LICENSE-APACHE', 'third_party/xattr/LICENSE-MIT',
-            'target/release/vela.exe', 'target/release/vela-webview.exe'
+            'target/release/VSCHARM.exe', 'target/release/VSCHARM-cli.exe', 'target/release/vela-webview.exe'
           )
           Compress-Archive -Path $files -DestinationPath "dist/VSCHARM-Windows-$env:RUNNER_ARCH.zip"
       - name: Upload archive

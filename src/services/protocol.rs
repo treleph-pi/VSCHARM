@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Write},
     path::Path,
-    process::{ChildStdin, Command, Stdio},
+    process::{ChildStdin, Stdio},
 };
 
 const MAX_MESSAGE: usize = 32 * 1024 * 1024;
@@ -67,7 +67,7 @@ impl Client {
         let (program, args) = argv
             .split_first()
             .ok_or_else(|| anyhow!("Missing server program"))?;
-        let mut command = Command::new(program);
+        let mut command = super::background_command(program);
         command
             .args(args)
             .stdin(Stdio::piped())

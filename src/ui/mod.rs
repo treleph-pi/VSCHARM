@@ -1,4 +1,6 @@
 mod canvas;
+#[cfg(feature = "webviews")]
+mod extension_webview;
 pub(crate) mod icons;
 mod input;
 mod integration;
@@ -6,7 +8,7 @@ mod view;
 mod window_chrome;
 
 use anyhow::Result;
-use gpui::{Context, FocusHandle, Pixels, Task, Window, px};
+use gpui::{Context, FocusHandle, Pixels, ScrollHandle, Task, Window, px};
 use ropey::Rope;
 use serde_json::Value;
 use std::{
@@ -16,11 +18,13 @@ use std::{
 };
 use vela_editor::{
     editor::Document,
-    extensions::{Host, Installed, Store},
+    extensions::{CatalogEntry, Host, Installed, Store},
     services::{protocol::Client, terminal::Terminal},
     syntax::{self, Syntax},
     workspace::{self, Entry, SavedDocument, Session, Settings},
 };
+
+pub(crate) use window_chrome::NATIVE_TITLEBAR;
 
 const MAX_SYNTAX_BYTES: usize = 8 * 1024 * 1024;
 const MAX_SYNC_BYTES: usize = 8 * 1024 * 1024;
@@ -92,6 +96,17 @@ enum Side {
     Hidden,
 }
 
+#[derive(Default)]
+struct ExtensionCatalog {
+    query: String,
+    entries: Vec<CatalogEntry>,
+    next_offset: Option<usize>,
+    loading: bool,
+    failed: bool,
+    generation: u64,
+    scroll: ScrollHandle,
+}
+
 struct Prompt {
     title: String,
     value: String,
@@ -108,6 +123,7 @@ enum PromptMode {
     Find,
     Replace(String),
     Extension,
+    CatalogSearch,
     Vsix,
     Adapter,
     Commit,
@@ -158,6 +174,9 @@ struct LanguageRequest {
 
 struct ExtensionView {
     id: String,
+    owner: Option<String>,
+    condition: String,
+    webview: bool,
     key: Option<String>,
     title: String,
     message: String,
@@ -221,6 +240,8 @@ pub struct Workbench {
     output_name: String,
     store: Store,
     installed: Vec<Installed>,
+    catalog: ExtensionCatalog,
+    show_installed_extensions: bool,
     extension_busy: bool,
     host: Option<Host>,
     host_versions: HashMap<String, u64>,
@@ -241,6 +262,10 @@ pub struct Workbench {
     starting_servers: std::collections::HashSet<String>,
     debug_generation: u64,
     webviews: HashMap<String, integration::WebviewPanel>,
+    #[cfg(feature = "webviews")]
+    docked_webviews: HashMap<String, extension_webview::DockedWebview>,
+    #[cfg(feature = "webviews")]
+    docked_task: Option<Task<()>>,
     debugger: Option<integration::Debugger>,
     debug_text: String,
     breakpoints: HashMap<PathBuf, Vec<usize>>,
@@ -336,6 +361,7 @@ impl Workbench {
                 session.active,
                 session.split,
                 session.light,
+                session.sidebar_right,
                 session.color_theme,
                 session.icon_theme,
                 worker_store.list(),
@@ -350,6 +376,7 @@ impl Workbench {
                 active,
                 secondary,
                 light,
+                sidebar_right,
                 color_theme,
                 icon_theme,
                 installed,
@@ -365,6 +392,7 @@ impl Workbench {
                     this.status.clone_from(error);
                 }
                 this.light = light;
+                this.sidebar_right = sidebar_right;
                 this.installed = installed;
                 this.load_contributions();
                 this.booting = false;
@@ -478,6 +506,8 @@ impl Workbench {
             output_name: String::new(),
             store,
             installed: Vec::new(),
+            catalog: ExtensionCatalog::default(),
+            show_installed_extensions: false,
             extension_busy: false,
             host: None,
             host_versions: HashMap::new(),
@@ -498,6 +528,10 @@ impl Workbench {
             starting_servers: Default::default(),
             debug_generation: 0,
             webviews: HashMap::new(),
+            #[cfg(feature = "webviews")]
+            docked_webviews: HashMap::new(),
+            #[cfg(feature = "webviews")]
+            docked_task: None,
             debugger: None,
             debug_text: String::new(),
             breakpoints: HashMap::new(),
@@ -833,6 +867,7 @@ impl Workbench {
             active: self.tab_index(self.active).unwrap_or(0),
             split: self.secondary.and_then(|id| self.tab_index(id)),
             light: self.light,
+            sidebar_right: self.sidebar_right,
             color_theme: self.color_theme_path.clone(),
             icon_theme: self.icon_theme_path.clone(),
         };

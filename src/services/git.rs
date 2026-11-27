@@ -1,8 +1,8 @@
 use anyhow::{Result, ensure};
-use std::{path::Path, process::Command};
+use std::path::Path;
 
 pub fn run(binary: &str, folder: &Path, args: &[&str]) -> Result<String> {
-    let out = Command::new(binary)
+    let out = super::background_command(binary)
         .arg("-C")
         .arg(folder)
         .args(args)
