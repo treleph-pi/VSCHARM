@@ -16,6 +16,8 @@ pub(super) struct DockedWebview {
     pub bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     previous_bounds: Option<Bounds<Pixels>>,
     loaded: bool,
+    placement_failed: bool,
+    created: std::time::Instant,
     pending: Vec<Value>,
     enable_scripts: bool,
     #[cfg(target_os = "linux")]
@@ -45,6 +47,8 @@ impl DockedWebview {
             let _ = window;
             X11Child::new(builder)?
         };
+        #[cfg(windows)]
+        clip_native_children(window)?;
         #[cfg(not(target_os = "linux"))]
         let native = builder.build_as_child(window)?;
         Ok(Self {
@@ -53,6 +57,8 @@ impl DockedWebview {
             bounds: Default::default(),
             previous_bounds: None,
             loaded: false,
+            placement_failed: false,
+            created: std::time::Instant::now(),
             pending: Vec::new(),
             enable_scripts: config.enable_scripts,
             #[cfg(target_os = "linux")]
@@ -64,7 +70,7 @@ impl DockedWebview {
         let bounds = self.bounds.get().filter(|bounds| {
             f32::from(bounds.size.width) > 0. && f32::from(bounds.size.height) > 0.
         });
-        if bounds == self.previous_bounds {
+        if bounds == self.previous_bounds && !self.placement_failed {
             return;
         }
         #[cfg(target_os = "linux")]
@@ -72,7 +78,7 @@ impl DockedWebview {
         #[cfg(not(target_os = "linux"))]
         {
             if let Some(bounds) = bounds {
-                let _ = self.native.set_bounds(wry::Rect {
+                let result = self.native.set_bounds(wry::Rect {
                     position: LogicalPosition::new(
                         f64::from(bounds.origin.x),
                         f64::from(bounds.origin.y),
@@ -84,12 +90,32 @@ impl DockedWebview {
                     )
                     .into(),
                 });
+                if result.is_err() {
+                    self.placement_failed = true;
+                    return;
+                }
             }
-            if bounds.is_some() != self.previous_bounds.is_some() {
-                let _ = self.native.set_visible(bounds.is_some());
+            if (self.placement_failed || bounds.is_some() != self.previous_bounds.is_some())
+                && self.native.set_visible(bounds.is_some()).is_err()
+            {
+                self.placement_failed = true;
+                return;
             }
+            self.placement_failed = false;
         }
         self.previous_bounds = bounds;
+    }
+
+    pub fn status_message(&self) -> Option<&'static str> {
+        if self.placement_failed {
+            Some("Couldn’t display this extension panel.")
+        } else if self.loaded {
+            None
+        } else if self.created.elapsed() >= std::time::Duration::from_secs(15) {
+            Some("This extension panel is taking longer than expected.")
+        } else {
+            Some("Opening extension…")
+        }
     }
 
     pub fn update(&mut self, event: &Value) {
@@ -98,6 +124,7 @@ impl DockedWebview {
                 resources.replace_html(event["html"].as_str().unwrap_or_default());
             }
             self.loaded = false;
+            self.created = std::time::Instant::now();
             let _ = self.native.load_url(webview::INTERNAL);
         }
     }
@@ -122,6 +149,30 @@ impl DockedWebview {
             let _ = webview::deliver(&self.native, &message);
         }
     }
+}
+
+#[cfg(windows)]
+fn clip_native_children(window: &Window) -> Result<()> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GWL_STYLE, GetWindowLongW, SetWindowLongW, WS_CLIPCHILDREN,
+    };
+
+    let handle = HasWindowHandle::window_handle(window)?;
+    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+        anyhow::bail!("Expected a Windows parent window");
+    };
+    let hwnd = handle.hwnd.get() as _;
+    unsafe {
+        let style = GetWindowLongW(hwnd, GWL_STYLE);
+        if style == 0
+            || (style & WS_CLIPCHILDREN as i32 == 0
+                && SetWindowLongW(hwnd, GWL_STYLE, style | WS_CLIPCHILDREN as i32) == 0)
+        {
+            return Err(std::io::Error::last_os_error().into());
+        }
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]

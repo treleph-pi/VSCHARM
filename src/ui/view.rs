@@ -1249,15 +1249,29 @@ impl Workbench {
             && self.context_menu.is_none()
         {
             let placement = panel.bounds.clone();
-            return body.child(
-                gpui::canvas(
-                    move |bounds, _, _| {
-                        placement.set(Some(bounds));
-                    },
-                    |_, _, _, _| {},
-                )
-                .size_full(),
-            );
+            return body
+                .relative()
+                .when_some(panel.status_message(), |body, message| {
+                    body.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .right_0()
+                            .p_3()
+                            .text_color(theme.muted)
+                            .child(message),
+                    )
+                })
+                .child(
+                    gpui::canvas(
+                        move |bounds, _, _| {
+                            placement.set(Some(bounds));
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .size_full(),
+                );
         }
         if view.key.is_some() {
             return body;

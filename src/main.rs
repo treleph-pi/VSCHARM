@@ -30,6 +30,12 @@ fn main() -> Result<()> {
         .chain(arguments)
         .map(PathBuf::from)
         .collect();
+    // GPUI's composition surface can cover embedded WebView2 child windows.
+    #[cfg(all(windows, feature = "webviews"))]
+    unsafe {
+        // Windows provides thread-safe environment variable access.
+        std::env::set_var("GPUI_DISABLE_DIRECT_COMPOSITION", "1");
+    }
     Application::new()
         .with_assets(ui::icons::IconAssets)
         .run(move |cx: &mut App| {

@@ -2320,9 +2320,13 @@ impl Workbench {
                         gtk::main_iteration_do(false);
                     }
                     if entity
-                        .update_in(cx, |this, _, _| {
+                        .update_in(cx, |this, _, cx| {
                             for panel in this.docked_webviews.values_mut() {
+                                let previous = panel.status_message();
                                 panel.position();
+                                if previous != panel.status_message() {
+                                    cx.notify();
+                                }
                             }
                         })
                         .is_err()
@@ -2332,12 +2336,18 @@ impl Workbench {
                 }
             }));
         }
+        let clock = cx.background_executor().clone();
+        cx.spawn_in(window, async move |entity, cx| {
+            clock.timer(Duration::from_secs(15)).await;
+            let _ = entity.update_in(cx, |_, _, cx| cx.notify());
+        })
+        .detach();
         let key = key.to_owned();
         let generation = self.host_generation;
         cx.spawn_in(window, async move |entity, cx| {
             while let Ok(value) = events.recv().await {
                 let active = entity
-                    .update_in(cx, |this, _, _| {
+                    .update_in(cx, |this, _, cx| {
                         if generation != this.host_generation {
                             return false;
                         }
@@ -2345,9 +2355,13 @@ impl Workbench {
                             return false;
                         };
                         match value["method"].as_str() {
-                            Some("page.loaded") => panel.ready(),
+                            Some("page.loaded") => {
+                                panel.ready();
+                                cx.notify();
+                            }
                             Some("message") => {
                                 panel.ready();
+                                cx.notify();
                                 this.host_send(
                                     "webview.received",
                                     json!({"key": key, "message": value["message"]}),
