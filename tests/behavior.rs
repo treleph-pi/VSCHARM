@@ -614,11 +614,15 @@ fn run_terminal_accepts_input_and_reports_output_before_exit() {
     loop {
         match receive
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .unwrap()
-        {
+            .unwrap_or_else(|error| {
+                panic!(
+                    "Terminal events stopped ({error}), sent input: {replied}, output: {:?}",
+                    String::from_utf8_lossy(&output)
+                )
+            }) {
             TerminalEvent::Output(bytes) => {
                 output.extend(bytes);
-                if !replied && String::from_utf8_lossy(&output).contains("Ready> ") {
+                if !replied && String::from_utf8_lossy(&output).contains("Ready>") {
                     terminal.input(b"VSCHARM\r".to_vec());
                     replied = true;
                 }
