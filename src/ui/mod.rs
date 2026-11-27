@@ -24,8 +24,6 @@ use vela_editor::{
     workspace::{self, Entry, SavedDocument, Session, Settings},
 };
 
-pub(crate) use window_chrome::NATIVE_TITLEBAR;
-
 const MAX_SYNTAX_BYTES: usize = 8 * 1024 * 1024;
 const MAX_SYNC_BYTES: usize = 8 * 1024 * 1024;
 

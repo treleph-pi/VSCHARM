@@ -1,13 +1,12 @@
 use super::{Workbench, icons::icon, view::Theme};
 use gpui::{
     Context, CursorStyle, Decorations, Div, FontWeight, MouseButton, Render, ResizeEdge, Stateful,
-    Window, WindowControlArea, div, prelude::*, px, rgb,
+    Window, div, prelude::*, px, rgb,
 };
 use vela_editor::APP_NAME;
 
 const TITLE_HEIGHT: f32 = 36.;
-pub(crate) const NATIVE_TITLEBAR: bool = cfg!(any(target_os = "windows", target_os = "macos"));
-pub(super) const HEADER_HEIGHT: f32 = 52. + if NATIVE_TITLEBAR { 0. } else { TITLE_HEIGHT };
+pub(super) const HEADER_HEIGHT: f32 = 52. + TITLE_HEIGHT;
 
 pub(super) fn titlebar(
     window: &Window,
@@ -44,19 +43,18 @@ pub(super) fn titlebar(
                 .inset_0()
                 .left(px(92.))
                 .occlude()
-                .window_control_area(WindowControlArea::Drag)
-                .when(
-                    cfg!(any(target_os = "linux", target_os = "freebsd")),
-                    |area| {
-                        area.on_mouse_down(MouseButton::Left, move |event, window, _| {
-                            if event.click_count == 2 && actions.maximize && !fullscreen {
-                                window.zoom_window();
-                            } else if !fullscreen {
-                                window.start_window_move();
-                            }
-                        })
-                    },
-                ),
+                .when(!cfg!(target_os = "macos"), |area| {
+                    area.on_mouse_down(MouseButton::Left, move |event, window, _| {
+                        if fullscreen {
+                            return;
+                        }
+                        if event.click_count == 2 && actions.maximize {
+                            window.zoom_window();
+                        } else {
+                            start_titlebar_move(window);
+                        }
+                    })
+                }),
         )
         .when(!cfg!(target_os = "macos"), |bar| {
             let button = |id, label, glyph, color, enabled| {
@@ -123,6 +121,45 @@ pub(super) fn titlebar(
                     ),
             )
         })
+}
+
+#[cfg(not(windows))]
+fn start_titlebar_move(window: &mut Window) {
+    window.start_window_move();
+}
+
+#[cfg(windows)]
+fn start_titlebar_move(window: &mut Window) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::{
+        Foundation::POINT,
+        UI::{
+            Input::KeyboardAndMouse::ReleaseCapture,
+            WindowsAndMessaging::{GetCursorPos, HTCAPTION, PostMessageW, SC_MOVE, WM_SYSCOMMAND},
+        },
+    };
+
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+        return;
+    };
+    let mut cursor = POINT { x: 0, y: 0 };
+    // GPUI captured the mouse for the client-area press. Let Windows start
+    // its normal window move once the current input callback returns.
+    unsafe {
+        if GetCursorPos(&mut cursor) != 0 {
+            ReleaseCapture();
+            let packed = u32::from(cursor.x as u16) | (u32::from(cursor.y as u16) << 16);
+            PostMessageW(
+                handle.hwnd.get() as _,
+                WM_SYSCOMMAND,
+                (SC_MOVE | HTCAPTION) as usize,
+                packed as isize,
+            );
+        }
+    }
 }
 
 fn window_button(

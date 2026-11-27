@@ -13,7 +13,7 @@ use tempfile::{NamedTempFile, tempdir_in};
 const HOST: &str = include_str!("../extension-host/host.cjs");
 const API: &str = include_str!("../extension-host/vscode.cjs");
 const MAX_ARCHIVE: u64 = 512 * 1024 * 1024;
-const MAX_UNPACKED: u64 = 1024 * 1024 * 1024;
+const MAX_UNPACKED: u64 = 2 * 1024 * 1024 * 1024;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -247,7 +247,7 @@ impl Store {
                 fs::create_dir_all(path.parent().unwrap())?;
                 ensure!(
                     entry.size() <= remaining,
-                    "VSIX exceeds unpacked size limit"
+                    "The extension exceeds the 2 GiB limit after unpacking"
                 );
                 let mut dest = File::create_new(&path)?;
                 let expected = entry.size();

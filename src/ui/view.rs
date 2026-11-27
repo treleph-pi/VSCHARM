@@ -401,9 +401,7 @@ impl Workbench {
                         linear_color_stop(theme.rail, 0.72),
                     )),
             )
-            .when(!window_chrome::NATIVE_TITLEBAR, |header| {
-                header.child(window_chrome::titlebar(window, theme, brand_mark(18.), cx))
-            })
+            .child(window_chrome::titlebar(window, theme, brand_mark(18.), cx))
             .child(
                 div()
                     .flex_1()

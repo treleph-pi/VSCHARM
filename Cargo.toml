@@ -1,6 +1,6 @@
 [package]
 name = "vela-editor"
-version = "0.1.2"
+version = "0.1.3"
 default-run = "VSCHARM"
 edition = "2024"
 rust-version = "1.93"
@@ -69,7 +69,7 @@ gtk = { version = "0.19", optional = true }
 x11rb = { version = "0.13", optional = true }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"], optional = true }
+windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"], optional = true }
 
 [profile.dev]
 debug = 0
