@@ -113,6 +113,7 @@ fn theme_script(light: bool) -> String {
             "#23371a",
         )
     };
+    let scheme = if light { "light" } else { "dark" };
     format!(
         r#"
         (() => {{
@@ -121,6 +122,8 @@ fn theme_script(light: bool) -> String {
                 document.body.classList.add("{kind}");
                 document.body.dataset.vscodeThemeKind = "{kind}";
                 const style = document.documentElement.style;
+                style.backgroundColor = "{sidebar}";
+                style.colorScheme = "{scheme}";
                 style.setProperty("--vscode-foreground", "{foreground}");
                 style.setProperty("--vscode-editor-foreground", "{foreground}");
                 style.setProperty("--vscode-editor-background", "{background}");
@@ -164,6 +167,11 @@ pub fn builder(
             }
         })
         .with_url(INTERNAL);
+    let builder = match light {
+        Some(true) => builder.with_background_color((0xf3, 0xf5, 0xf1, 0xff)),
+        Some(false) => builder.with_background_color((0x14, 0x1b, 0x25, 0xff)),
+        None => builder,
+    };
     if enable_scripts {
         let builder = if let Some(light) = light {
             builder.with_initialization_script_for_main_only(&theme_script(light), true)

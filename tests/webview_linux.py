@@ -9,7 +9,7 @@ import sys
 import tempfile
 
 
-def run(binary):
+def run(binary, light):
     with tempfile.TemporaryDirectory(prefix="vela-webview-") as root:
         assets = Path(root) / "assets"
         assets.mkdir()
@@ -27,7 +27,9 @@ def run(binary):
             import { message } from './message.js';
             const vscode = acquireVsCodeApi();
             addEventListener("load", () => vscode.postMessage({
-                color: getComputedStyle(document.body).color, module: message
+                color: getComputedStyle(document.body).color, module: message,
+                background: getComputedStyle(document.documentElement).backgroundColor,
+                theme: document.body.dataset.vscodeThemeKind
             }));
             addEventListener("message", event => {
                 if (event.origin !== window.location.origin) return;
@@ -65,7 +67,7 @@ def run(binary):
 
         try:
             send({
-                "title": "Vela WebView test", "roots": [str(assets)], "enableScripts": True,
+                "title": "Vela WebView test", "roots": [str(assets)], "enableScripts": True, "light": light,
                 "html": f'''<base href="{base}">
                   <link rel="stylesheet" href="{resource}">
                   <link rel="stylesheet" href="{blocked}">
@@ -74,7 +76,11 @@ def run(binary):
             })
             events = [receive(), receive()]
             assert {"method": "ready"} in events, events
-            assert {"method": "message", "message": {"color": "rgb(1, 2, 3)", "module": "module-loaded"}} in events, events
+            assert {"method": "message", "message": {
+                "color": "rgb(1, 2, 3)", "module": "module-loaded",
+                "background": "rgb(243, 245, 241)" if light else "rgb(20, 27, 37)",
+                "theme": "vscode-light" if light else "vscode-dark",
+            }} in events, events
             message = {"roundtrip": '雪 & "⛄"'}
             send({"method": "message", "message": message})
             assert receive() == {"method": "message", "message": message}
@@ -92,4 +98,5 @@ def run(binary):
 
 
 if __name__ == "__main__":
-    run(str(Path(sys.argv[1]).resolve(strict=True)))
+    for light in (False, True):
+        run(str(Path(sys.argv[1]).resolve(strict=True)), light)
