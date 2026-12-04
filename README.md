@@ -30,6 +30,8 @@ Open a folder or pass file paths on the command line. Open the command palette w
 
 Typing an opening quote, parenthesis, bracket or brace inserts its matching closer. Typing the closer moves past it. With animations enabled, the caret moves smoothly as you type.
 
+Code suggestions appear as you type. Use the arrow keys to select a suggestion and Enter or Tab to insert it. Ctrl+Space opens the list on demand.
+
 ### Run a file
 
 Press **F5** to save and run the current file. The **Run** panel shows setup progress, standard output and errors, accepts input, and keeps the output after the program exits. Use **Shift+F5** or **Stop** to stop the program. F5 continues an active debug session. **Run active file** in the command palette starts the built-in runner directly.

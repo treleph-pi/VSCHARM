@@ -529,11 +529,13 @@ function createApi(host, extension) {
     let opened = false;
     let closed = false;
     let visible = true;
+    let codexReady = false;
     const webview = {
       get html() { return html; },
       set html(value) {
         html = String(value);
         if (closed) throw new Error('Webview panel has been disposed');
+        codexReady = false;
         if (opened) bridge.emit('webview.update', { key, method: 'html', html });
         else {
           opened = true;
@@ -589,7 +591,20 @@ function createApi(host, extension) {
       },
       dispose() { if (!closed && opened) bridge.emit('webview.update', { key, method: 'dispose' }); close(); },
     };
-    host.webviews.set(key, { received, close });
+    host.webviews.set(key, {
+      close,
+      receive(message) {
+        if (extension.id === 'openai.chatgpt' && !codexReady) {
+          if (message?.type === 'ready') codexReady = true;
+          if (message?.type === 'vscode-capn-rpc-connect') {
+            // Codex needs a host snapshot before its renderer can finish mounting and send ready.
+            codexReady = true;
+            received.fire({ type: 'ready' });
+          }
+        }
+        received.fire(message);
+      },
+    });
     subscriptions.push(panel);
     return panel;
   }

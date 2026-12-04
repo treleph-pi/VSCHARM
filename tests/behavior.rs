@@ -16,6 +16,19 @@ use vela_editor::{
 };
 
 #[test]
+fn completions_include_document_identifiers_and_python_builtins() {
+    let source = "def handle_request():\n    pass\nha";
+    let mut document = Document::new(None, Rope::from_str(source));
+    document.selections = vec![Selection::caret(source.chars().count())];
+    let items = vela_editor::editor::completion_words(&document, true);
+    assert_eq!(items, ["handle_request", "hasattr", "hash"]);
+    assert_eq!(
+        vela_editor::editor::completion_words(&document, false),
+        ["handle_request"]
+    );
+}
+
+#[test]
 fn extension_catalog_paginates_by_requested_offset() {
     let mut response = json!({
         "offset": 0,
@@ -333,6 +346,64 @@ fn extension_webview_resolves_on_open_and_receives_visibility_and_page_messages(
         .send("view.open", json!({"id": "sample.notes"}))
         .unwrap();
     assert_eq!(app.event("notice")["params"]["message"], "visible:true");
+}
+
+#[test]
+fn codex_webview_receives_one_startup_ready_before_rpc_connect() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store(dir.path().join("extensions"));
+    let vsix = dir.path().join("codex-fixture.vsix");
+    package(
+        &vsix,
+        &json!({
+            "publisher": "openai", "name": "chatgpt", "version": "1.0.0", "main": "./main.cjs",
+            "contributes": {"views": {"sample": [{"id": "sample.codex", "type": "webview", "name": "Codex"}]}}
+        }),
+        &[(
+            "extension/main.cjs",
+            r#"
+            const { window } = require('vscode');
+            exports.activate = context => {
+              context.subscriptions.push(window.registerWebviewViewProvider('sample.codex', {
+                resolveWebviewView(view) {
+                  view.webview.onDidReceiveMessage(message => window.showInformationMessage(message.type));
+                  view.webview.html = '<h1>Codex fixture</h1>';
+                },
+              }));
+            };
+            "#,
+        )],
+    );
+    store.install_vsix(&vsix).unwrap();
+    let app = RunningHost::start(&store, dir.path());
+    app.host
+        .send("view.open", json!({"id": "sample.codex"}))
+        .unwrap();
+    let open = app.event("webview.open");
+    app.host
+        .respond(&open["id"], Value::Bool(true), None)
+        .unwrap();
+
+    for kind in [
+        "vscode-capn-rpc-connect",
+        "vscode-capn-rpc-connect",
+        "ready",
+    ] {
+        app.host
+            .send(
+                "webview.received",
+                json!({"key": open["params"]["key"], "message": {"type": kind}}),
+            )
+            .unwrap();
+    }
+    for kind in [
+        "ready",
+        "vscode-capn-rpc-connect",
+        "vscode-capn-rpc-connect",
+        "ready",
+    ] {
+        assert_eq!(app.event("notice")["params"]["message"], kind);
+    }
 }
 
 #[test]

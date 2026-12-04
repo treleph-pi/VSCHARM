@@ -211,6 +211,33 @@ impl Workbench {
             return;
         }
 
+        if let Some(menu) = self
+            .completion
+            .as_mut()
+            .filter(|_| !primary && !shift && !alt)
+        {
+            match key {
+                "up" | "down" => {
+                    let count = menu.items.len();
+                    menu.selected = if key == "up" {
+                        (menu.selected + count - 1) % count
+                    } else {
+                        (menu.selected + 1) % count
+                    };
+                }
+                "enter" | "tab" => {
+                    let selected = menu.selected;
+                    self.accept_completion(selected, window, cx);
+                }
+                "escape" => self.dismiss_completion(),
+                _ => {}
+            }
+            if matches!(key, "up" | "down" | "enter" | "tab" | "escape") {
+                cx.notify();
+                cx.stop_propagation();
+                return;
+            }
+        }
         if self.context_menu.is_some() {
             self.context_menu = None;
             cx.notify();
@@ -397,6 +424,7 @@ impl Workbench {
     }
 
     pub(super) fn selection_changed(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.dismiss_completion();
         if let Some(tab) = self.active_mut() {
             tab.changed_at = std::time::Instant::now();
         }
@@ -655,6 +683,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.dismiss_completion();
         let prompt = Prompt {
             title: title.to_owned(),
             mode,
@@ -1119,6 +1148,7 @@ impl EntityInputHandler for Workbench {
     ) {
         let marked = self.marked.take();
         let range = range.or(marked);
+        let plain_input = range.is_none();
         if let Some(prompt) = self.prompt.as_mut() {
             if prompt.disabled {
                 return;
@@ -1153,6 +1183,14 @@ impl EntityInputHandler for Workbench {
         }
         if tab.document.version != version {
             self.changed(window, cx);
+            if plain_input
+                && text.chars().count() == 1
+                && text
+                    .chars()
+                    .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '.'))
+            {
+                self.schedule_completion(window, cx);
+            }
         } else {
             self.selection_changed(window, cx);
         }

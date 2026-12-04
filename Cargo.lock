@@ -7241,7 +7241,7 @@ dependencies = [
 
 [[package]]
 name = "vela-editor"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "anyhow",
  "async-channel 2.5.0",

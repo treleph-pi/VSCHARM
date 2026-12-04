@@ -419,7 +419,7 @@ async function handle(method, params) {
       return;
     }
     case 'view.visible': webviewProviders.get(params.id)?.setVisible(params.visible); return;
-    case 'webview.received': webviews.get(params.key)?.received.fire(decodeWebviewMessage(params.message)); return;
+    case 'webview.received': webviews.get(params.key)?.receive(decodeWebviewMessage(params.message)); return;
     case 'webview.closed': webviews.get(params.key)?.close(); return;
     case 'tree.activate': await activateEvent('onView:' + params.id); return true;
     case 'tree.list': return trees.get(params.key)?.list(params.parent);

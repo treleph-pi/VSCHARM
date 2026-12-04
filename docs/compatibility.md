@@ -19,7 +19,7 @@
 
 ## Extension panels
 
-The official Codex extension (`openai.chatgpt` 26.51120.50957) installs and shows its sign-in screen in the right dock on Linux/X11. The signed-in workflow and Windows panel rendering remain unverified. Claude Code (`anthropic.claude-code` 2.1.332) installs and stops during activation on VS Code APIs outside the current host.
+The official Codex extension (`openai.chatgpt` 26.51120.50957) installs and shows its sign-in screen in the right dock on Linux/X11. The host provides the startup snapshot handshake when Codex establishes WebView RPC, which lets the Windows WebView renderer finish mounting. The signed-in workflow remains unverified. Claude Code (`anthropic.claude-code` 2.1.332) installs and stops during activation on VS Code APIs outside the current host.
 
 ## Python
 

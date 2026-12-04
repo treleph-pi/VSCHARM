@@ -2062,6 +2062,72 @@ impl Workbench {
         )
     }
 
+    fn completion_popup(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let menu = self.completion.as_ref()?;
+        let tab = self.active_tab().filter(|tab| {
+            tab.id == menu.tab
+                && tab.document.version == menu.version
+                && tab.document.primary().head == menu.caret
+        })?;
+        let caret = tab.layout.range_bounds(menu.caret..menu.caret)?;
+        if caret.top() < tab.layout.bounds.top() || caret.bottom() > tab.layout.bounds.bottom() {
+            return None;
+        }
+        let viewport = window.viewport_size();
+        let width = px(320.);
+        let height = px(6. + menu.items.len() as f32 * 25.);
+        let top = if caret.bottom() + height < viewport.height {
+            caret.bottom()
+        } else {
+            (caret.top() - height).max(px(0.))
+        };
+        let theme = self.colors();
+        Some(
+            div()
+                .id("completion-popup")
+                .absolute()
+                .left(caret.left().min(viewport.width - width).max(px(0.)))
+                .top(top)
+                .w(width)
+                .flex()
+                .flex_col()
+                .p(px(2.))
+                .bg(theme.surface)
+                .border_1()
+                .border_color(theme.border)
+                .rounded(px(5.))
+                .shadow_lg()
+                .children(menu.items.iter().enumerate().map(|(index, choice)| {
+                    div()
+                        .id(("completion-item", index))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .h(px(25.))
+                        .px_2()
+                        .rounded(px(3.))
+                        .when(index == menu.selected, |row| row.bg(theme.raised))
+                        .hover(|style| style.bg(theme.raised))
+                        .child(div().truncate().child(choice.label.clone()))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_color(theme.muted)
+                                .child(choice.detail.clone()),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                this.accept_completion(index, window, cx);
+                                cx.stop_propagation();
+                            }),
+                        )
+                }))
+                .into_any_element(),
+        )
+    }
+
     fn context_menu(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let point = self.context_menu?;
         let theme = self.colors();
@@ -2227,6 +2293,7 @@ impl Render for Workbench {
         });
         let palette = self.palette(cx);
         let menu = self.context_menu(window, cx);
+        let completion = self.completion_popup(window, cx);
         let startup = self.startup_probe.take().map(|started| {
             gpui::canvas(
                 |_, _, _| (),
@@ -2299,6 +2366,7 @@ impl Render for Workbench {
                 ),
             )
             .child(self.status(cx))
+            .children(completion)
             .children(menu)
             .children(palette)
             .children(startup)

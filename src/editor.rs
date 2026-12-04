@@ -4,6 +4,37 @@ use serde::{Deserialize, Serialize};
 use std::{ops::Range, path::PathBuf};
 use unicode_segmentation::UnicodeSegmentation;
 
+pub fn completion_words(doc: &Document, python: bool) -> Vec<String> {
+    let caret = doc.primary().head;
+    let start = doc
+        .text
+        .chars_at(caret)
+        .reversed()
+        .take_while(|ch| ch.is_alphanumeric() || *ch == '_')
+        .count();
+    if start == 0 {
+        return Vec::new();
+    }
+    let prefix = doc.text.slice(caret - start..caret).to_string();
+    let nearby = doc
+        .text
+        .slice(caret.saturating_sub(65_536)..(caret + 65_536).min(doc.text.len_chars()))
+        .to_string();
+    let builtins = if python {
+        "abs all any ascii bin bool breakpoint bytearray bytes callable chr classmethod compile complex delattr dict dir divmod enumerate eval exec filter float format frozenset getattr globals hasattr hash help hex id input int isinstance issubclass iter len list locals map max memoryview min next object oct open ord pow print property range repr reversed round set setattr slice sorted staticmethod str sum super tuple type vars zip"
+    } else {
+        ""
+    };
+    let mut seen = std::collections::HashSet::new();
+    nearby
+        .split(|ch: char| !ch.is_alphanumeric() && ch != '_')
+        .chain(builtins.split_whitespace())
+        .filter(|word| word.starts_with(&prefix) && *word != prefix && seen.insert(*word))
+        .take(20)
+        .map(str::to_owned)
+        .collect()
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Selection {
     pub anchor: usize,

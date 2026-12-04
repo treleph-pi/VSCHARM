@@ -1,6 +1,6 @@
 use super::{
-    Choice, CommandAction, ExtensionRequest, ExtensionView, LanguageRequest, LanguageServer,
-    MAX_SYNC_BYTES, Panel, PromptMode, Side, Tab, Workbench,
+    Choice, CommandAction, CompletionList, ExtensionRequest, ExtensionView, LanguageRequest,
+    LanguageServer, MAX_SYNC_BYTES, Panel, PromptMode, Side, Tab, Workbench,
     view::{IconTheme, Theme},
 };
 use anyhow::{Context as _, Result, anyhow, ensure};
@@ -1594,6 +1594,58 @@ impl Workbench {
         cx.notify();
     }
 
+    pub(super) fn dismiss_completion(&mut self) {
+        self.completion = None;
+        self.completion_task = None;
+        self.completion_request = self.completion_request.wrapping_add(1);
+    }
+
+    pub(super) fn schedule_completion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active_tab() else {
+            return;
+        };
+        if tab.document.selections.len() != 1 || !tab.document.primary().range().is_empty() {
+            return;
+        }
+        let (id, version, caret) = (tab.id, tab.document.version, tab.document.primary().head);
+        let background = cx.background_executor().clone();
+        self.completion_task = Some(cx.spawn_in(window, async move |entity, cx| {
+            background.timer(Duration::from_millis(95)).await;
+            let _ = entity.update_in(cx, |this, window, cx| {
+                if this.focus.is_focused(window)
+                    && this.prompt.is_none()
+                    && this.active_tab().is_some_and(|tab| {
+                        tab.id == id
+                            && tab.document.version == version
+                            && tab.document.primary().head == caret
+                    })
+                {
+                    this.request_language("completion", window, cx);
+                }
+            });
+        }));
+    }
+
+    pub(super) fn accept_completion(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let choice = self.completion.take().and_then(|menu| {
+            self.active_tab().filter(|tab| {
+                tab.id == menu.tab
+                    && tab.document.version == menu.version
+                    && tab.document.primary().head == menu.caret
+            })?;
+            menu.items.into_iter().nth(index)
+        });
+        self.dismiss_completion();
+        if let Some(choice) = choice {
+            self.execute(choice.action, window, cx);
+        }
+    }
+
     pub(super) fn request_language(
         &mut self,
         kind: &str,
@@ -1601,6 +1653,9 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         self.sync_active(false);
+        if kind == "completion" {
+            self.completion_request = self.completion_request.wrapping_add(1);
+        }
         let Some(tab) = self.active_tab() else {
             return;
         };
@@ -1608,10 +1663,14 @@ impl Workbench {
             tab: tab.id,
             version: tab.document.version,
             kind: kind.to_owned(),
+            completion: (kind == "completion").then_some(self.completion_request),
         };
         let uri = self.tab_uri(tab);
         let position = position(&tab.document, tab.document.primary().head);
         let key = self.language(tab);
+        if kind == "completion" {
+            self.language_result(request.clone(), Value::Null, window, cx);
+        }
         if let Some(server) = self
             .servers
             .get_mut(&key)
@@ -1633,10 +1692,13 @@ impl Workbench {
             "language.provide",
             json!({"uri": uri, "position": position, "version": request.version, "kind": kind}),
             ExtensionRequest::Language(request),
-        ) {
+        ) && kind != "completion"
+        {
             self.status = "No language provider is ready for this file".to_owned();
         }
-        self.focus(window, cx);
+        if kind != "completion" {
+            self.focus(window, cx);
+        }
         cx.notify();
     }
 
@@ -1661,24 +1723,43 @@ impl Workbench {
             } else {
                 vec![result]
             };
-        if items.is_empty() {
+        if items.is_empty() && request.completion.is_none() {
             self.status = "No results from the language provider".to_owned();
             return;
         }
         match request.kind.as_str() {
             "completion" => {
-                let choices = items
+                if request.completion != Some(self.completion_request)
+                    || self.prompt.is_some()
+                    || !self.focus.is_focused(window)
+                {
+                    return;
+                }
+                let caret = tab.document.primary().head;
+                let local = vela_editor::editor::completion_words(
+                    &tab.document,
+                    self.language(tab) == "python",
+                );
+                let previous = self
+                    .completion
+                    .as_ref()
+                    .and_then(|menu| menu.items.get(menu.selected))
+                    .map(|choice| choice.label.clone());
+                let mut seen = std::collections::HashSet::new();
+                let choices: Vec<_> = items
                     .into_iter()
-                    .take(2000)
+                    .chain(local.into_iter().map(|label| json!({"label": label})))
                     .filter_map(|item| {
                         let label = item["label"]
                             .as_str()
                             .or_else(|| item["label"]["label"].as_str())?
                             .to_owned();
-                        let detail = item["detail"].as_str().unwrap_or_default().to_owned();
+                        if !seen.insert(label.clone()) {
+                            return None;
+                        }
                         Some(Choice {
                             label,
-                            detail,
+                            detail: item["detail"].as_str().unwrap_or_default().to_owned(),
                             action: CommandAction::Completion {
                                 tab: request.tab,
                                 version: request.version,
@@ -1686,8 +1767,18 @@ impl Workbench {
                             },
                         })
                     })
+                    .take(8)
                     .collect();
-                self.prompt(PromptMode::Results(choices), "Completion", "", window, cx);
+                self.completion = (!choices.is_empty()).then(|| CompletionList {
+                    tab: request.tab,
+                    version: request.version,
+                    caret,
+                    selected: previous
+                        .and_then(|label| choices.iter().position(|choice| choice.label == label))
+                        .unwrap_or(0),
+                    items: choices,
+                });
+                cx.notify();
             }
             "hover" => {
                 let text = items

@@ -172,6 +172,15 @@ struct LanguageRequest {
     tab: u64,
     version: u64,
     kind: String,
+    completion: Option<u64>,
+}
+
+struct CompletionList {
+    tab: u64,
+    version: u64,
+    caret: usize,
+    items: Vec<Choice>,
+    selected: usize,
 }
 
 struct ExtensionView {
@@ -223,6 +232,9 @@ pub struct Workbench {
     prompt: Option<Prompt>,
     suspended_prompts: std::collections::VecDeque<Prompt>,
     context_menu: Option<gpui::Point<Pixels>>,
+    completion: Option<CompletionList>,
+    completion_request: u64,
+    completion_task: Option<Task<()>>,
     status: String,
     last_search: Option<String>,
     last_match: Option<(u64, u64, usize)>,
@@ -490,6 +502,9 @@ impl Workbench {
             prompt: None,
             suspended_prompts: Default::default(),
             context_menu: None,
+            completion: None,
+            completion_request: 0,
+            completion_task: None,
             status,
             last_search: None,
             last_match: None,
@@ -574,6 +589,7 @@ impl Workbench {
 
     fn activate_tab(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         if self.active != id {
+            self.dismiss_completion();
             if self.secondary == Some(id) {
                 self.secondary = Some(self.active);
             }
@@ -965,6 +981,7 @@ impl Workbench {
     }
 
     fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_completion();
         let id = self.active;
         if let Some(tab) = self.active_mut() {
             tab.changed_at = Instant::now();
